@@ -1,12 +1,24 @@
 # Installation Guide
 
+This guide covers local Python installation, environment configuration, and Docker Compose setup for the **Binance Trading Bot**.
+
+For production server deployments on Dokploy, see the [Dokploy Deployment Guide](dokploy-deployment.md).
+
+---
+
 ## Prerequisites
 
--   **Python 3.10+**: Ensure Python is installed and added to your PATH.
--   **Binance Account**: You need an account with API keys enabled for **Spot & Margin Trading**.
--   **Telegram Account**: You need a Bot Token (from @BotFather) and your User ID (from @userinfobot).
+- **Python 3.10+** (Python 3.12 recommended; used by the official [Dockerfile](../Dockerfile)).
+- **Binance Account**: API key and secret with **Spot & Margin Trading** permissions enabled and **Withdrawals disabled**.
+- **Telegram Bot (Optional, for ChatOps mode)**:
+  - Bot token from [@BotFather](https://t.me/BotFather).
+  - Your numeric Telegram user ID from `@userinfobot`.
+- **Google Gemini API Key (Optional, for AI analysis)**: API key with access to `gemini-3.8-flash`.
+- **Docker & Docker Compose (Optional)**: Required only for containerized or Dokploy deployments.
 
-## Step-by-Step Installation
+---
+
+## Local Python Installation
 
 ### 1. Clone the Repository
 
@@ -15,48 +27,139 @@ git clone https://github.com/beydah/Binance-Trading-Bot.git
 cd Binance-Trading-Bot
 ```
 
-### 2. Set Up Virtual Environment (Recommended)
+### 2. Create a Virtual Environment
 
-Windows:
+**Linux / macOS:**
+
 ```bash
-python -m venv venv
-.\venv\Scripts\activate
+python3 -m venv .venv
+source .venv/bin/activate
 ```
 
-Linux/Mac:
-```bash
-python3 -m venv venv
-source venv/bin/activate
+**Windows (PowerShell):**
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
 ### 3. Install Dependencies
 
 ```bash
+pip install --upgrade pip
 pip install -r requirements.txt
 ```
 
-### 4. Configuration
+Because the Golden-Five technical indicator engine runs on pure Pandas and NumPy, no C compiler or TA-Lib system headers are required.
 
-1.  Copy the example environment file:
-    ```bash
-    cp .env.example .env
-    # On Windows: copy .env.example .env
-    ```
+### 4. Configure Environment Variables
 
-2.  Open `.env` in a text editor and fill in your details:
-    ```ini
-    BINANCE_KEY=your_binance_api_key
-    BINANCE_SECRET=your_binance_secret_key
-    TELEGRAM_TOKEN=your_telegram_bot_token
-    TELEGRAM_USER_ID=your_telegram_user_id
-    ```
-
-### 5. Verify Installation
-
-Run the bot to check if it connects successfully:
+Copy the template file and edit it with your credentials:
 
 ```bash
-python src/main.py
+cp .env.example .env
+# Windows PowerShell: Copy-Item .env.example .env
 ```
 
-If successful, you should see a "Trade Bot Start" message in your Telegram.
+Review [`.env.example`](../.env.example) and populate `.env`:
+
+| Variable | Required | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `BINANCE_KEY` | Yes (live/auth market ops) | `""` | Binance Spot API key |
+| `BINANCE_SECRET` | Yes (live/auth market ops) | `""` | Binance Spot API secret |
+| `BINANCE_TESTNET` | No | `false` | Set `true` to route Binance client requests to Binance Spot Testnet |
+| `TELEGRAM_TOKEN` | When `ENABLE_TELEGRAM_BOT=true` | `""` | Telegram Bot API token from `@BotFather` |
+| `TELEGRAM_USER_ID` | When `ENABLE_TELEGRAM_BOT=true` | `""` | Authorized Telegram numeric user ID |
+| `GEMINI_API_KEY` | When using Gemini analysis | `""` | Google GenAI API key |
+| `GEMINI_MODEL` | No | `gemini-3.8-flash` | Gemini model identifier for structured JSON analysis |
+| `API_HOST` | No | `0.0.0.0` | Bind host for FastAPI and `/mcp` |
+| `API_PORT` | No | `8000` | HTTP listen port for FastAPI and `/mcp` |
+| `API_SECRET_KEY` | Recommended | `""` | Shared secret verified via `X-API-Key` header on `/api/v1/*` and `/mcp` |
+| `ENABLE_TELEGRAM_BOT` | No | `false` | Enables Telegram polling inside unified startup |
+| `ENABLE_SCHEDULER` | No | `true` | Enables hourly watchlist and daily wallet scheduled jobs |
+| `DATA_DIR` | No | `.data` | Directory for persisted CSVs and `coinlist.txt` |
+| `LOG_LEVEL` | No | `INFO` | Python logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+
+> **Security:** Never commit `.env` to Git. Keep `BINANCE_SECRET`, `TELEGRAM_TOKEN`, `GEMINI_API_KEY`, and `API_SECRET_KEY` private. See [Security Policy](../SECURITY.md).
+
+---
+
+## Running Locally
+
+Launch the unified runtime (Telegram Bot + FastAPI `/api/v1` + MCP HTTP `/mcp`):
+
+```bash
+python -m src.main --mode all
+```
+
+Or run an individual subsystem:
+
+```bash
+# Telegram bot & scheduler only
+python -m src.main --mode bot
+
+# FastAPI REST control plane + Streamable HTTP MCP endpoint only
+python -m src.main --mode api
+
+# Official MCP server over stdio (for local Claude Desktop / Cursor)
+python -m src.main --mode mcp
+```
+
+### Verify Health Probes
+
+When running in `all` or `api` mode, verify liveness and readiness:
+
+```bash
+curl -fsS http://localhost:8000/health/live
+curl -fsS http://localhost:8000/health/ready
+```
+
+---
+
+## Docker Compose Installation
+
+Build and start the hardened non-root container (`botuser`) using [`docker-compose.yml`](../docker-compose.yml):
+
+```bash
+docker compose up -d --build
+```
+
+Check container status and logs:
+
+```bash
+docker compose ps
+docker compose logs -f bot
+```
+
+Verify the readiness endpoint:
+
+```bash
+curl -fsS http://localhost:8000/health/ready
+```
+
+Persistent market/wallet CSVs and logs are stored in the `bot_data` (`/app/.data`) and `bot_logs` (`/app/logs`) named volumes.
+
+---
+
+## Running Tests
+
+Run the test suite locally using `pytest`:
+
+```bash
+python -m pytest -q
+```
+
+To run only static contract tests (documentation links, Docker/Compose contracts):
+
+```bash
+python -m pytest -q -m static
+```
+
+---
+
+## Next Steps
+
+- Learn Telegram commands and strategy internals in the [Usage Guide](usage.md).
+- Connect REST clients or Claude Desktop / Cursor in the [API & MCP Reference](api-and-mcp.md).
+- Deploy to production with zero downtime in the [Dokploy Deployment Guide](dokploy-deployment.md).
+- Review the [User Agreement](agreement.md) before trading live capital.

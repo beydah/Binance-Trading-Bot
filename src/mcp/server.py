@@ -1,0 +1,284 @@
+"""Official Model Context Protocol (MCP) server for Binance Trading Bot."""
+
+import argparse
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+
+from src.ai import gemini_service
+from src.bot import handlers
+from src.config import get_settings
+from src.data import storage
+from src.services import binance_service, market_data_service, trading_service
+from src.trading import strategy
+
+mcp = MCPServer("Binance Trading Bot")
+
+
+def _normalize_coin(symbol: str) -> str:
+    """Normalize a coin ticker or `<BASE>USDT` pair to its uppercase base asset."""
+    cleaned = symbol.upper().strip()
+    if cleaned.endswith("USDT") and len(cleaned) > 4:
+        return cleaned[:-4]
+    return cleaned
+
+
+@mcp.tool()
+def get_bot_status() -> dict[str, Any]:
+    """Return current bot runtime status, trading loop state, and integration readiness."""
+    active_settings = get_settings()
+    coinlist = storage.load_coinlist()
+    return {
+        "status": "ok",
+        "server": mcp.name,
+        "is_trading": bool(handlers.STATE.is_trading),
+        "write_mode": handlers.STATE.write_mode,
+        "binance_connected": binance_service.F_Get_Binance() is not None,
+        "binance_testnet": bool(active_settings.binance_testnet),
+        "gemini_configured": bool((active_settings.gemini_api_key or "").strip()),
+        "gemini_model": active_settings.gemini_model,
+        "telegram_enabled": bool(
+            active_settings.enable_telegram_bot and (active_settings.telegram_token or "").strip()
+        ),
+        "scheduler_enabled": bool(active_settings.enable_scheduler),
+        "data_dir": active_settings.data_dir,
+        "coinlist_count": len(coinlist),
+    }
+
+
+@mcp.tool()
+def analyze_market(symbol: str, interval: str = "1h") -> dict[str, Any]:
+    """Compute Golden Five and technical indicator analysis for a spot market symbol."""
+    return market_data_service.analyze_coin(symbol, interval=interval)
+
+
+@mcp.tool()
+def interpret_signal_with_gemini(
+    symbol: str,
+    interval: str = "1h",
+    execute: bool = False,
+    usdt_amount: float | None = None,
+) -> dict[str, Any]:
+    """Evaluate a symbol using Gemini structured risk analysis and optionally execute spot orders."""
+    return gemini_service.evaluate_coin_signal(
+        symbol=symbol,
+        interval=interval,
+        execute=execute,
+        usdt_amount=usdt_amount,
+    )
+
+
+@mcp.tool()
+def run_strategy_backtest(
+    symbol: str,
+    period: str = "4h",
+    initial_capital: float = 1000.0,
+    monthly_addition: float = 100.0,
+) -> dict[str, Any]:
+    """Run the Golden Five DCA strategy backtest on historical candles for a symbol."""
+    return strategy.run_backtest(
+        coin=symbol,
+        period=period,
+        initial_capital=initial_capital,
+        monthly_addition=monthly_addition,
+    )
+
+
+@mcp.tool()
+def get_wallet_balances() -> dict[str, Any]:
+    """Synchronize Binance spot balances and return asset holdings with USDT valuations."""
+    wallet = market_data_service.update_wallet()
+    balances: list[dict[str, Any]] = []
+    total_usdt = 0.0
+
+    if wallet is not None:
+        if hasattr(wallet, "iterrows"):
+            if not wallet.empty:
+                for _, row in wallet.iterrows():
+                    coin = str(row["Coin"])
+                    balance = float(row["Balance"])
+                    usdt_balance = float(row["USDT Balance"])
+                    total_usdt += usdt_balance
+                    balances.append(
+                        {
+                            "coin": coin,
+                            "balance": balance,
+                            "usdt_balance": round(usdt_balance, 4),
+                        }
+                    )
+        elif isinstance(wallet, list):
+            for entry in wallet:
+                if isinstance(entry, dict):
+                    coin = str(entry.get("coin", entry.get("Coin", "")))
+                    balance = float(entry.get("balance", entry.get("Balance", 0.0)))
+                    usdt_balance = float(entry.get("usdt_balance", entry.get("USDT Balance", 0.0)))
+                else:
+                    coin = str(entry[0])
+                    balance = float(entry[1])
+                    usdt_balance = float(entry[2])
+                total_usdt += usdt_balance
+                balances.append(
+                    {
+                        "coin": coin,
+                        "balance": balance,
+                        "usdt_balance": round(usdt_balance, 4),
+                    }
+                )
+
+    return {
+        "balances": balances,
+        "count": len(balances),
+        "total_usdt": round(total_usdt, 4),
+    }
+
+
+@mcp.tool()
+def manage_coinlist(action: str = "list", symbol: str | None = None) -> dict[str, Any]:
+    """List, add, or remove symbols in the tracked watchlist (`coinlist.txt`)."""
+    normalized_action = action.strip().lower()
+    coins = list(storage.load_coinlist())
+
+    if normalized_action == "list":
+        return {
+            "action": "list",
+            "success": True,
+            "coins": coins,
+            "count": len(coins),
+        }
+
+    if normalized_action not in {"add", "remove"}:
+        return {
+            "action": normalized_action,
+            "success": False,
+            "error": f"Unsupported action: {action}. Expected 'list', 'add', or 'remove'.",
+            "coins": coins,
+            "count": len(coins),
+        }
+
+    if not symbol or not symbol.strip():
+        return {
+            "action": normalized_action,
+            "success": False,
+            "error": f"symbol is required for '{normalized_action}' action.",
+            "coins": coins,
+            "count": len(coins),
+        }
+
+    base_coin = _normalize_coin(symbol)
+
+    if normalized_action == "add":
+        if base_coin not in coins:
+            storage.append_coinlist(base_coin)
+            coins.append(base_coin)
+        return {
+            "action": "add",
+            "success": True,
+            "symbol": base_coin,
+            "coins": coins,
+            "count": len(coins),
+        }
+
+    if base_coin not in coins:
+        return {
+            "action": "remove",
+            "success": False,
+            "removed": False,
+            "symbol": base_coin,
+            "error": f"{base_coin} not found in coinlist.",
+            "coins": coins,
+            "count": len(coins),
+        }
+
+    updated = [coin for coin in coins if coin != base_coin]
+    storage.save_coinlist(updated)
+    return {
+        "action": "remove",
+        "success": True,
+        "removed": True,
+        "symbol": base_coin,
+        "coins": updated,
+        "count": len(updated),
+    }
+
+
+@mcp.tool()
+def place_spot_order(
+    symbol: str,
+    side: str,
+    quantity: float | None = None,
+    usdt_amount: float | None = None,
+) -> dict[str, Any]:
+    """Place a Binance spot market BUY or SELL order with exchange filter alignment."""
+    return trading_service.place_market_order(
+        coin=symbol,
+        side=side,
+        quantity=quantity,
+        usdt_amount=usdt_amount,
+    )
+
+
+@mcp.tool()
+def manage_stop_loss(symbol: str, action: str = "place") -> dict[str, Any]:
+    """Place or cancel a STOP_LOSS_LIMIT sell order for the specified symbol."""
+    base_coin = _normalize_coin(symbol)
+    pair_symbol = f"{base_coin}USDT"
+    normalized_action = action.strip().lower()
+
+    if normalized_action == "place":
+        placed = bool(trading_service.place_stop_loss(base_coin))
+        return {
+            "action": "place",
+            "symbol": pair_symbol,
+            "coin": base_coin,
+            "success": placed,
+        }
+
+    if normalized_action == "cancel":
+        cancelled = bool(trading_service.remove_stop_loss(base_coin))
+        return {
+            "action": "cancel",
+            "symbol": pair_symbol,
+            "coin": base_coin,
+            "success": cancelled,
+        }
+
+    return {
+        "action": normalized_action,
+        "symbol": pair_symbol,
+        "coin": base_coin,
+        "success": False,
+        "error": f"Unsupported action: {action}. Expected 'place' or 'cancel'.",
+    }
+
+
+def main(argv: list[str] | None = None) -> None:
+    """CLI entrypoint for running the MCP server over stdio or streamable-http."""
+    active_settings = get_settings()
+    parser = argparse.ArgumentParser(description="Binance Trading Bot MCP Server")
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "streamable-http"],
+        default="stdio",
+        help="Transport protocol to serve MCP over (default: stdio).",
+    )
+    parser.add_argument(
+        "--host",
+        default=active_settings.api_host,
+        help="Host address for streamable-http transport.",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=active_settings.api_port,
+        help="Port number for streamable-http transport.",
+    )
+    args = parser.parse_args(argv)
+
+    if args.transport == "streamable-http":
+        mcp.run(transport="streamable-http", host=args.host, port=args.port)
+    else:
+        mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,424 @@
+"""Versioned FastAPI REST control plane routes (`/api/v1`)."""
+
+from __future__ import annotations
+
+import hmac
+from typing import Any, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security, status
+from fastapi.security import APIKeyHeader
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from src.bot import handlers
+from src.config import get_settings
+from src.data import storage
+from src.services import market_data_service, trading_service
+from src.trading import strategy
+
+try:
+    from src.ai import gemini_service
+except ImportError:  # pragma: no cover - optional when AI module is unavailable
+    gemini_service = None  # type: ignore[assignment]
+
+api_router = APIRouter(prefix="/api/v1", tags=["trading"])
+_api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+
+
+def _normalize_base_coin(symbol: str) -> str:
+    """Return the uppercase base asset ticker without a trailing `USDT` suffix."""
+    cleaned = symbol.upper().strip()
+    if cleaned.endswith("USDT") and len(cleaned) > 4:
+        return cleaned[:-4]
+    return cleaned
+
+
+def _get_gemini_service() -> Any:
+    """Return the `gemini_service` module or raise HTTP 503 if unavailable."""
+    if gemini_service is not None:
+        return gemini_service
+    try:
+        from src.ai import gemini_service as imported_service
+
+        return imported_service
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Gemini AI service is not available",
+        ) from exc
+
+
+def verify_api_key(api_key: str | None = Security(_api_key_header)) -> None:
+    """Validate the `X-API-Key` header using constant-time comparison when configured."""
+    expected_key = get_settings().api_secret_key
+    if not expected_key:
+        return
+    if not api_key or not hmac.compare_digest(
+        api_key.encode("utf-8"), expected_key.encode("utf-8")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing X-API-Key header",
+        )
+
+
+# region Pydantic Schemas
+class StatusResponse(BaseModel):
+    """Runtime status and configuration summary."""
+
+    is_trading: bool
+    binance_configured: bool
+    testnet: bool
+    gemini_configured: bool
+    mcp_mounted: bool
+
+
+class BotControlResponse(BaseModel):
+    """Response payload for background trading loop control endpoints."""
+
+    status: str
+    changed: bool
+    is_trading: bool
+
+
+class MarketAnalysisResponse(BaseModel):
+    """Technical indicator and Golden Five analysis snapshot."""
+
+    model_config = ConfigDict(extra="allow")
+
+    symbol: str
+    coin: str | None = None
+    interval: str | None = None
+    candles_count: int | None = None
+    price: float | None = None
+    change_pct: float | None = None
+    signal: str | None = None
+    signal_score: int | None = None
+    golden_five: list[int] | None = None
+    indicators: dict[str, Any] | None = None
+
+
+class AISignalRequest(BaseModel):
+    """Request payload for Gemini AI signal evaluation."""
+
+    symbol: str = Field(..., min_length=1, description="Base ticker or USDT pair (e.g. BTC or BTCUSDT)")
+    interval: str = Field(default="1h", min_length=1, description="Candlestick timeframe")
+    execute: bool = Field(default=False, description="Execute spot market order when AI suggests BUY/SELL")
+    usdt_amount: float | None = Field(default=None, gt=0, description="Optional USDT notional to allocate")
+
+
+class AISignalResponse(BaseModel):
+    """Structured Gemini AI evaluation and execution outcome."""
+
+    model_config = ConfigDict(extra="allow")
+
+    analysis: dict[str, Any]
+    ai_signal: dict[str, Any]
+    execution: dict[str, Any]
+
+
+class BacktestRequest(BaseModel):
+    """Request payload for running a historical Golden Five strategy backtest."""
+
+    symbol: str = Field(..., min_length=1, description="Base ticker or USDT pair (e.g. BTC or BTCUSDT)")
+    period: str = Field(default="4h", min_length=1, description="Candlestick timeframe")
+    initial_capital: float = Field(default=1000.0, gt=0, description="Starting capital in USDT")
+    monthly_addition: float = Field(default=100.0, ge=0, description="Monthly DCA contribution in USDT")
+
+
+class BacktestResponse(BaseModel):
+    """Summary metrics produced by the strategy backtest engine."""
+
+    model_config = ConfigDict(extra="allow")
+
+    symbol: str
+    period: str
+    initial_capital: float
+    monthly_addition: float
+    total_invested: float
+    final_equity: float
+    roi_pct: float
+    total_trades: int
+    buy_trades: int
+    sell_trades: int
+    win_rate_pct: float
+    max_drawdown_pct: float
+    sharpe_ratio: float
+
+
+class WalletResponse(BaseModel):
+    """Synchronized spot wallet balances and total USDT valuation."""
+
+    records: list[dict[str, Any]]
+    count: int
+    total_usdt: float
+
+
+class CoinlistResponse(BaseModel):
+    """Tracked coin watchlist payload."""
+
+    coins: list[str]
+    count: int
+
+
+class CoinlistUpdateRequest(BaseModel):
+    """Request payload for replacing the tracked coin watchlist."""
+
+    coins: list[str] = Field(..., description="List of base tickers to track")
+
+
+class MarketOrderRequest(BaseModel):
+    """Request payload for placing a spot market order."""
+
+    symbol: str = Field(..., min_length=1, description="Base ticker or USDT pair (e.g. BTC or BTCUSDT)")
+    side: Literal["BUY", "SELL"]
+    quantity: float | None = Field(default=None, gt=0, description="Base asset quantity")
+    usdt_amount: float | None = Field(default=None, gt=0, description="Quote USDT notional amount")
+
+    @field_validator("side", mode="before")
+    @classmethod
+    def _normalize_side(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            return value.upper().strip()
+        return value
+
+
+class MarketOrderResponse(BaseModel):
+    """Market order execution response."""
+
+    model_config = ConfigDict(extra="allow")
+
+    success: bool
+    symbol: str
+    side: str
+    quantity: str | float | None = None
+    price: float | None = None
+    usdt_amount: float | None = None
+    order_id: str | None = None
+    status: str | None = None
+
+
+class StopLossRequest(BaseModel):
+    """Request payload for placing a trailing STOP_LOSS_LIMIT order."""
+
+    symbol: str = Field(..., min_length=1, description="Base ticker or USDT pair (e.g. BTC or BTCUSDT)")
+
+
+class StopLossResponse(BaseModel):
+    """Stop-loss order placement or removal response."""
+
+    symbol: str
+    action: Literal["placed", "removed"]
+    success: bool
+
+
+# endregion
+
+
+@api_router.get("/status", response_model=StatusResponse)
+def get_status(request: Request) -> StatusResponse:
+    """Return bot runtime state, credential readiness, and MCP mount status."""
+    active_settings = get_settings()
+    return StatusResponse(
+        is_trading=bool(handlers.STATE.is_trading),
+        binance_configured=bool(active_settings.binance_key and active_settings.binance_secret),
+        testnet=bool(active_settings.binance_testnet),
+        gemini_configured=bool(active_settings.gemini_api_key),
+        mcp_mounted=bool(getattr(request.app.state, "mcp_mounted", False)),
+    )
+
+
+@api_router.post(
+    "/bot/start",
+    response_model=BotControlResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def start_bot() -> BotControlResponse:
+    """Start the background trading loop if it is not already running."""
+    started = bool(handlers.start_trading_background())
+    return BotControlResponse(
+        status="started" if started else "already_running",
+        changed=started,
+        is_trading=bool(handlers.STATE.is_trading),
+    )
+
+
+@api_router.post(
+    "/bot/stop",
+    response_model=BotControlResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def stop_bot() -> BotControlResponse:
+    """Signal the background trading loop to stop."""
+    stopped = bool(handlers.stop_trading_background())
+    return BotControlResponse(
+        status="stopped" if stopped else "not_running",
+        changed=stopped,
+        is_trading=bool(handlers.STATE.is_trading),
+    )
+
+
+@api_router.get("/market/{symbol}/analysis", response_model=MarketAnalysisResponse)
+def get_market_analysis(
+    symbol: str,
+    interval: str = Query(default="1h", min_length=1),
+) -> MarketAnalysisResponse:
+    """Compute technical indicator snapshot and Golden Five signal for `symbol`."""
+    try:
+        result = market_data_service.analyze_coin(symbol, interval=interval)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return MarketAnalysisResponse(**result)
+
+
+@api_router.post(
+    "/ai/signal",
+    response_model=AISignalResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def evaluate_ai_signal(payload: AISignalRequest) -> AISignalResponse:
+    """Evaluate a trading signal with Gemini and optionally execute a spot order."""
+    svc = _get_gemini_service()
+    try:
+        result = svc.evaluate_coin_signal(
+            symbol=payload.symbol,
+            interval=payload.interval,
+            execute=payload.execute,
+            usdt_amount=payload.usdt_amount,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return AISignalResponse(**result)
+
+
+@api_router.post("/backtest", response_model=BacktestResponse)
+def run_coin_backtest(payload: BacktestRequest) -> BacktestResponse:
+    """Run a vectorized Golden Five strategy backtest for `payload.symbol`."""
+    try:
+        result = strategy.run_backtest(
+            coin=payload.symbol,
+            period=payload.period,
+            initial_capital=payload.initial_capital,
+            monthly_addition=payload.monthly_addition,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return BacktestResponse(**result)
+
+
+@api_router.get("/wallet", response_model=WalletResponse)
+def get_wallet() -> WalletResponse:
+    """Synchronize Binance spot balances and return JSON records."""
+    try:
+        wallet = market_data_service.update_wallet()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+
+    if wallet is None:
+        records: list[dict[str, Any]] = []
+    elif hasattr(wallet, "to_dict"):
+        records = wallet.to_dict(orient="records")
+    elif isinstance(wallet, list):
+        records = wallet
+    else:
+        records = list(wallet)
+
+    total_usdt = sum(
+        float(row.get("USDT Balance", 0.0) or 0.0)
+        for row in records
+        if isinstance(row, dict)
+    )
+    return WalletResponse(
+        records=records,
+        count=len(records),
+        total_usdt=round(total_usdt, 4),
+    )
+
+
+@api_router.get(
+    "/coinlist",
+    response_model=CoinlistResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def get_coinlist() -> CoinlistResponse:
+    """Return the persisted watchlist symbols from `coinlist.txt`."""
+    coins = list(storage.load_coinlist() or [])
+    return CoinlistResponse(coins=coins, count=len(coins))
+
+
+@api_router.put(
+    "/coinlist",
+    response_model=CoinlistResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def update_coinlist(payload: CoinlistUpdateRequest) -> CoinlistResponse:
+    """Replace the persisted watchlist symbols in `coinlist.txt`."""
+    cleaned = [coin.upper().strip() for coin in payload.coins if coin and coin.strip()]
+    storage.save_coinlist(cleaned)
+    return CoinlistResponse(coins=cleaned, count=len(cleaned))
+
+
+@api_router.post(
+    "/orders/market",
+    response_model=MarketOrderResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def create_market_order(payload: MarketOrderRequest) -> MarketOrderResponse:
+    """Place a spot market BUY or SELL order."""
+    result = trading_service.place_market_order(
+        coin=payload.symbol,
+        side=payload.side,
+        quantity=payload.quantity,
+        usdt_amount=payload.usdt_amount,
+    )
+    if not isinstance(result, dict):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unexpected response from trading service",
+        )
+    if not result.get("success", False):
+        error_msg = str(result.get("error", "Market order failed"))
+        status_code = (
+            status.HTTP_503_SERVICE_UNAVAILABLE
+            if "not initialized" in error_msg.lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=status_code, detail=error_msg)
+    return MarketOrderResponse(**result)
+
+
+@api_router.post(
+    "/orders/stop-loss",
+    response_model=StopLossResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def create_stop_loss(payload: StopLossRequest) -> StopLossResponse:
+    """Place a STOP_LOSS_LIMIT sell order for the current wallet balance of `symbol`."""
+    base_coin = _normalize_base_coin(payload.symbol)
+    placed = bool(trading_service.place_stop_loss(base_coin))
+    return StopLossResponse(
+        symbol=f"{base_coin}USDT",
+        action="placed",
+        success=placed,
+    )
+
+
+@api_router.delete(
+    "/orders/stop-loss/{symbol}",
+    response_model=StopLossResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def delete_stop_loss(symbol: str) -> StopLossResponse:
+    """Cancel an active STOP_LOSS_LIMIT sell order for `symbol`."""
+    base_coin = _normalize_base_coin(symbol)
+    removed = bool(trading_service.remove_stop_loss(base_coin))
+    return StopLossResponse(
+        symbol=f"{base_coin}USDT",
+        action="removed",
+        success=removed,
+    )

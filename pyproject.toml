@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "binance-trading-bot"
+version = "0.2.0"
+description = "Binance spot trading bot with pure Python technical indicators, backtesting, and multi-interface automation."
+readme = "readme.md"
+requires-python = ">=3.10"
+dependencies = [
+    "python-binance>=1.0.19",
+    "pyTelegramBotAPI>=4.22.0",
+    "pandas>=2.2.0",
+    "numpy>=1.26.0",
+    "requests>=2.32.4",
+    "httpx>=0.27.0",
+    "python-dotenv>=1.0.1",
+    "pydantic>=2.7.0",
+    "pydantic-settings>=2.3.0",
+    "schedule>=1.2.2",
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.30.0",
+    "mcp>=1.6.0",
+    "google-genai>=2.30.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["src*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+    "static: offline deterministic unit and contract tests",
+    "live: tests requiring live external APIs or credentials",
+]

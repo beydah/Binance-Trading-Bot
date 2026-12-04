@@ -1,10 +1,16 @@
+from src.config import settings
+
 # ----------------------------------------------------------------
 # Candle Default Settings
 CANDLE_LIMIT = 1500
 CANDLE_PERIODS = ["15m", "30m", "1h", "2h", "4h"]
 # ----------------------------------------------------------------
 # Paths
-DATA_DIR = ".data"
+DATA_DIR = settings.data_dir
+# ----------------------------------------------------------------
+# Credentials (sourced from centralized Settings)
+TELEGRAM_TOKEN = settings.telegram_token
+TELEGRAM_USER_ID = settings.telegram_user_id
 # ----------------------------------------------------------------
 # USDT Settings
 IGNORED_USDT_BALANCE = 5
