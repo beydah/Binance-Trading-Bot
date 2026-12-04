@@ -32,6 +32,15 @@ class Settings(BaseSettings):
     enable_telegram_bot: bool = Field(default=False)
     enable_scheduler: bool = Field(default=True)
 
+    database_url: str = Field(default="")
+    enable_websocket: bool = Field(default=False)
+    ws_stale_timeout_seconds: int = Field(default=90)
+    max_daily_drawdown_pct: float = Field(default=3.0)
+    max_single_position_pct: float = Field(default=25.0)
+    max_open_positions: int = Field(default=5)
+    default_trailing_delta_bips: int = Field(default=200)
+    default_take_profit_pct: float = Field(default=4.0)
+
     data_dir: str = Field(default=".data")
     log_level: str = Field(default="INFO")
 

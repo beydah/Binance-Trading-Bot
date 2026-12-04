@@ -1,6 +1,6 @@
 # Installation Guide
 
-This guide covers local Python installation, environment configuration, and Docker Compose setup for the **Binance Trading Bot**.
+This guide covers local Python installation, environment configuration (including database, WebSocket, OCO trailing-delta BIPS, and circuit breaker variables), prebuilt GHCR container usage, and Docker Compose setup for the **Binance Trading Bot**.
 
 For production server deployments on Dokploy, see the [Dokploy Deployment Guide](dokploy-deployment.md).
 
@@ -8,13 +8,16 @@ For production server deployments on Dokploy, see the [Dokploy Deployment Guide]
 
 ## Prerequisites
 
-- **Python 3.10+** (Python 3.12 recommended; used by the official [Dockerfile](../Dockerfile)).
-- **Binance Account**: API key and secret with **Spot & Margin Trading** permissions enabled and **Withdrawals disabled**.
+- **Python 3.10+** (Python 3.12 recommended; used by the official [Dockerfile](../Dockerfile) and CI workflow).
+- **Binance Account (Optional for keyless testing)**: API key and secret with **Spot & Margin Trading** permissions enabled and **Withdrawals disabled**.
 - **Telegram Bot (Optional, for ChatOps mode)**:
   - Bot token from [@BotFather](https://t.me/BotFather).
   - Your numeric Telegram user ID from `@userinfobot`.
 - **Google Gemini API Key (Optional, for AI analysis)**: API key with access to `gemini-3.8-flash`.
-- **Docker & Docker Compose (Optional)**: Required only for containerized or Dokploy deployments.
+- **PostgreSQL (Optional)**: By default the SQLAlchemy 2.0 ledger uses local **SQLite in WAL mode** (`.data/trading_bot.db`). Set `DATABASE_URL` only if you prefer PostgreSQL.
+- **Docker & Docker Compose (Optional)**: Required only for containerized, GHCR, or Dokploy deployments.
+
+> **Try without API keys:** You can run `pytest -v tests`, vectorized `run_backtest`, FastAPI `/docs` + `/mcp`, and the SQLite WAL PnL ledger immediately after `git clone` without configuring any secrets — see the [60-Second Keyless Showcase Tour](../readme.md#60-second-keyless-showcase-tour).
 
 ---
 
@@ -54,7 +57,7 @@ Because the Golden-Five technical indicator engine runs on pure Pandas and NumPy
 
 ### 4. Configure Environment Variables
 
-Copy the template file and edit it with your credentials:
+Copy the template file and edit it with your credentials and risk limits:
 
 ```bash
 cp .env.example .env
@@ -77,10 +80,18 @@ Review [`.env.example`](../.env.example) and populate `.env`:
 | `API_SECRET_KEY` | Recommended | `""` | Shared secret verified via `X-API-Key` header on `/api/v1/*` and `/mcp` |
 | `ENABLE_TELEGRAM_BOT` | No | `false` | Enables Telegram polling inside unified startup |
 | `ENABLE_SCHEDULER` | No | `true` | Enables hourly watchlist and daily wallet scheduled jobs |
-| `DATA_DIR` | No | `.data` | Directory for persisted CSVs and `coinlist.txt` |
+| `DATABASE_URL` | No | `""` | SQLAlchemy DSN; blank defaults to SQLite WAL (`sqlite:///.data/trading_bot.db`). Supports `postgresql://...` / `postgres://...` |
+| `ENABLE_WEBSOCKET` | No | `false` | Enables automatic Binance WebSocket stream startup |
+| `WS_STALE_TIMEOUT_SECONDS` | No | `90` | Idle watchdog threshold (seconds) before reconnecting WebSocket streams |
+| `MAX_DAILY_DRAWDOWN_PCT` | No | `3.0` | Daily equity drawdown % threshold that trips the trading circuit breaker |
+| `MAX_SINGLE_POSITION_PCT` | No | `25.0` | Maximum portfolio allocation % allowed for a single open position |
+| `MAX_OPEN_POSITIONS` | No | `5` | Maximum concurrent open positions allowed by the risk guard |
+| `DEFAULT_TRAILING_DELTA_BIPS` | No | `200` | Default Binance OCO trailing delta in basis points (`200` bips = `2.00%`) |
+| `DEFAULT_TAKE_PROFIT_PCT` | No | `4.0` | Default OCO take-profit percentage above entry/spot price |
+| `DATA_DIR` | No | `.data` | Directory for persisted CSVs, `coinlist.txt`, and default SQLite WAL DB |
 | `LOG_LEVEL` | No | `INFO` | Python logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 
-> **Security:** Never commit `.env` to Git. Keep `BINANCE_SECRET`, `TELEGRAM_TOKEN`, `GEMINI_API_KEY`, and `API_SECRET_KEY` private. See [Security Policy](../SECURITY.md).
+> **Security:** Never commit `.env` to Git. Keep `BINANCE_SECRET`, `TELEGRAM_TOKEN`, `GEMINI_API_KEY`, `DATABASE_URL`, and `API_SECRET_KEY` private. See [Security Policy](../SECURITY.md).
 
 ---
 
@@ -116,7 +127,9 @@ curl -fsS http://localhost:8000/health/ready
 
 ---
 
-## Docker Compose Installation
+## Docker Compose & Prebuilt GHCR Image
+
+### Option A — Build Locally with Docker Compose
 
 Build and start the hardened non-root container (`botuser`) using [`docker-compose.yml`](../docker-compose.yml):
 
@@ -137,19 +150,33 @@ Verify the readiness endpoint:
 curl -fsS http://localhost:8000/health/ready
 ```
 
-Persistent market/wallet CSVs and logs are stored in the `bot_data` (`/app/.data`) and `bot_logs` (`/app/logs`) named volumes.
+Persistent market/wallet CSVs, SQLite WAL database (`trading_bot.db`), and logs are stored in the `bot_data` (`/app/.data`) and `bot_logs` (`/app/logs`) named volumes.
+
+### Option B — Run the Prebuilt GHCR Image
+
+Pull the CI-verified multi-tag container image from GitHub Container Registry:
+
+```bash
+docker pull ghcr.io/beydah/binance-trading-bot:latest
+docker run -d --name binance-trading-bot \
+  --env-file .env \
+  -p 8000:8000 \
+  -v bot_data:/app/.data \
+  -v bot_logs:/app/logs \
+  ghcr.io/beydah/binance-trading-bot:latest
+```
 
 ---
 
 ## Running Tests
 
-Run the test suite locally using `pytest`:
+Run the full offline test suite locally using `pytest`:
 
 ```bash
-python -m pytest -q
+python -m pytest -v tests
 ```
 
-To run only static contract tests (documentation links, Docker/Compose contracts):
+To run only static contract tests (documentation links, REST/MCP parity, Docker/Compose contracts):
 
 ```bash
 python -m pytest -q -m static
@@ -159,7 +186,7 @@ python -m pytest -q -m static
 
 ## Next Steps
 
-- Learn Telegram commands and strategy internals in the [Usage Guide](usage.md).
+- Learn Telegram commands, OCO BIPS, Circuit Breaker, WebSocket modes, and PnL Ledger internals in the [Usage Guide](usage.md).
 - Connect REST clients or Claude Desktop / Cursor in the [API & MCP Reference](api-and-mcp.md).
 - Deploy to production with zero downtime in the [Dokploy Deployment Guide](dokploy-deployment.md).
 - Review the [User Agreement](agreement.md) before trading live capital.

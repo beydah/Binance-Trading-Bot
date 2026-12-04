@@ -19,6 +19,7 @@ from src.core import calculations as CALC
 from src.core import indicators as IND
 from src.services import market_data_service as DATA
 from src.services import trading_service as EXECUTE
+from src.trading.risk_manager import RISK_MANAGER
 from src.utils.logger import LOGGER
 
 _PERIODS_PER_YEAR: dict[str, int] = {
@@ -140,6 +141,19 @@ def process_buy_signals() -> None:
         if invest_amount <= MIN_USDT_BALANCE:
             return
 
+        total_equity: float | None = None
+        if WALLET_HEADERS[2] in wallet.columns:
+            equity_sum = float(wallet[WALLET_HEADERS[2]].sum())
+            if equity_sum > 0:
+                total_equity = equity_sum
+
+        open_positions_count = 0
+        for _, w_row in wallet.iterrows():
+            w_coin = str(w_row[WALLET_HEADERS[0]])
+            w_usd = float(w_row[WALLET_HEADERS[2]]) if WALLET_HEADERS[2] in wallet.columns else 0.0
+            if not w_coin.startswith("LD") and w_coin != "USDT" and w_usd > MIN_USDT_BALANCE:
+                open_positions_count += 1
+
         for _, row in favorites.iterrows():
             coin = row[WALLET_HEADERS[0]]
 
@@ -165,8 +179,28 @@ def process_buy_signals() -> None:
             price = float(current_candles.iloc[-1]["Close Price"])
             qty = CALC.F_Find_Coin_Quantity(invest_amount, price)
 
+            cleaned_coin = str(coin).upper().strip()
+            symbol = (
+                cleaned_coin
+                if cleaned_coin.endswith("USDT") and len(cleaned_coin) > 4
+                else f"{cleaned_coin}USDT"
+            )
+            risk_check = RISK_MANAGER.evaluate_order(
+                symbol=symbol,
+                side="BUY",
+                notional_usdt=invest_amount,
+                current_equity_usdt=total_equity,
+                open_positions_count=open_positions_count,
+            )
+            if not risk_check.get("allowed", False):
+                LOGGER.warning(
+                    f"Buy blocked by PortfolioRiskManager for {symbol}: {risk_check.get('reason')}"
+                )
+                continue
+
             result = EXECUTE.execute_market_buy(coin, qty)
             if result:
+                open_positions_count += 1
                 EXECUTE.remove_stop_loss(coin)
                 EXECUTE.place_stop_loss(coin)
     except Exception as e:

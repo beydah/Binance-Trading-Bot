@@ -5,15 +5,16 @@ from __future__ import annotations
 import hmac
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Security, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Security, status
 from fastapi.security import APIKeyHeader
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.bot import handlers
 from src.config import get_settings
-from src.data import storage
-from src.services import market_data_service, trading_service
+from src.data import ledger, storage
+from src.services import market_data_service, trading_service, websocket_service
 from src.trading import strategy
+from src.trading.risk_manager import RISK_MANAGER
 
 try:
     from src.ai import gemini_service
@@ -209,6 +210,54 @@ class StopLossResponse(BaseModel):
     symbol: str
     action: Literal["placed", "removed"]
     success: bool
+
+
+class OCOOrderRequest(BaseModel):
+    """Request payload for placing a spot OCO order with trailing stop delta."""
+
+    symbol: str = Field(..., min_length=1, description="Base ticker or USDT pair (e.g. BTC or BTCUSDT)")
+    quantity: float | None = Field(default=None, gt=0, description="Base asset quantity")
+    usdt_amount: float | None = Field(default=None, gt=0, description="Quote USDT notional amount")
+    take_profit_price: float | None = Field(default=None, gt=0, description="Limit-maker take-profit price")
+    take_profit_pct: float | None = Field(default=None, gt=0, description="Take-profit percentage above spot")
+    stop_price: float | None = Field(default=None, gt=0, description="Stop-loss trigger price")
+    stop_limit_price: float | None = Field(default=None, gt=0, description="Stop-loss limit execution price")
+    trailing_delta_bips: int | None = Field(
+        default=None,
+        ge=10,
+        le=2000,
+        description="Trailing stop delta in basis points (10..2000)",
+    )
+
+
+class OCOOrderResponse(BaseModel):
+    """Spot OCO order placement or cancellation response."""
+
+    model_config = ConfigDict(extra="allow")
+
+    success: bool
+    symbol: str
+    order_type: str = "OCO"
+    status: str | None = None
+    quantity: str | float | None = None
+    take_profit_price: str | float | None = None
+    stop_price: str | float | None = None
+    trailing_delta_bips: int | None = None
+    order_list_id: str | None = None
+
+
+class RiskResetRequest(BaseModel):
+    """Optional request payload to reset the portfolio drawdown circuit breaker."""
+
+    current_equity_usdt: float | None = Field(default=None, ge=0)
+
+
+class StreamStartRequest(BaseModel):
+    """Optional request payload for starting Binance WebSocket streams."""
+
+    symbols: list[str] | None = None
+    interval: str = Field(default="1m", min_length=1)
+    include_user_stream: bool = True
 
 
 # endregion
@@ -422,3 +471,147 @@ def delete_stop_loss(symbol: str) -> StopLossResponse:
         action="removed",
         success=removed,
     )
+
+
+@api_router.post(
+    "/orders/oco",
+    response_model=OCOOrderResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def create_oco_order(payload: OCOOrderRequest) -> OCOOrderResponse:
+    """Place a spot OCO SELL order with take-profit and trailing stop-loss delta."""
+    result = trading_service.place_oco_order(
+        coin=payload.symbol,
+        quantity=payload.quantity,
+        usdt_amount=payload.usdt_amount,
+        take_profit_price=payload.take_profit_price,
+        take_profit_pct=payload.take_profit_pct,
+        stop_price=payload.stop_price,
+        stop_limit_price=payload.stop_limit_price,
+        trailing_delta_bips=payload.trailing_delta_bips,
+    )
+    if not isinstance(result, dict):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unexpected response from trading service",
+        )
+    if not result.get("success", False):
+        error_msg = str(result.get("error", "OCO order failed"))
+        status_code = (
+            status.HTTP_503_SERVICE_UNAVAILABLE
+            if "not initialized" in error_msg.lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=status_code, detail=error_msg)
+    return OCOOrderResponse(**result)
+
+
+@api_router.delete(
+    "/orders/oco/{symbol}",
+    response_model=OCOOrderResponse,
+    dependencies=[Depends(verify_api_key)],
+)
+def delete_oco_order(
+    symbol: str,
+    order_list_id: int | None = Query(default=None),
+) -> OCOOrderResponse:
+    """Cancel an active spot OCO order list for `symbol`."""
+    result = trading_service.cancel_oco_order(
+        coin=symbol,
+        order_list_id=order_list_id,
+    )
+    if not isinstance(result, dict):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unexpected response from trading service",
+        )
+    if not result.get("success", False):
+        error_msg = str(result.get("error", "Cancel OCO failed"))
+        status_code = (
+            status.HTTP_503_SERVICE_UNAVAILABLE
+            if "not initialized" in error_msg.lower()
+            else status.HTTP_400_BAD_REQUEST
+        )
+        raise HTTPException(status_code=status_code, detail=error_msg)
+    return OCOOrderResponse(**result)
+
+
+@api_router.get(
+    "/ledger/pnl",
+    dependencies=[Depends(verify_api_key)],
+)
+def get_ledger_pnl(days: int = Query(default=30, ge=0)) -> dict[str, Any]:
+    """Return realized PnL summary and open position states from the SQL ledger."""
+    summary = ledger.get_pnl_summary(days=days)
+    positions = ledger.get_positions(only_open=True)
+    return {
+        **summary,
+        "open_positions": positions,
+    }
+
+
+@api_router.get(
+    "/ledger/orders",
+    dependencies=[Depends(verify_api_key)],
+)
+def get_ledger_orders(
+    limit: int = Query(default=50, ge=1, le=500),
+    symbol: str | None = Query(default=None),
+) -> dict[str, Any]:
+    """Return recent order execution records from the SQL ledger."""
+    orders = ledger.get_recent_orders(limit=limit, symbol=symbol)
+    return {
+        "orders": orders,
+        "count": len(orders),
+    }
+
+
+@api_router.get("/risk/status")
+def get_risk_status() -> dict[str, Any]:
+    """Return current portfolio risk manager and circuit-breaker status."""
+    return RISK_MANAGER.get_risk_status()
+
+
+@api_router.post(
+    "/risk/reset",
+    dependencies=[Depends(verify_api_key)],
+)
+def reset_risk_circuit_breaker(
+    payload: RiskResetRequest | None = Body(default=None),
+) -> dict[str, Any]:
+    """Reset a triggered daily drawdown circuit breaker back to ACTIVE."""
+    equity = payload.current_equity_usdt if payload is not None else None
+    return RISK_MANAGER.reset_circuit_breaker(current_equity_usdt=equity)
+
+
+@api_router.get("/streams/status")
+def get_streams_status() -> dict[str, Any]:
+    """Return current Binance WebSocket stream status and telemetry counters."""
+    return websocket_service.get_stream_status()
+
+
+@api_router.post(
+    "/streams/start",
+    dependencies=[Depends(verify_api_key)],
+)
+def start_websocket_streams(
+    payload: StreamStartRequest | None = Body(default=None),
+) -> dict[str, Any]:
+    """Start Binance WebSocket kline and optional user-data streams."""
+    symbols = payload.symbols if payload is not None else None
+    interval = payload.interval if payload is not None else "1m"
+    include_user = payload.include_user_stream if payload is not None else True
+    return websocket_service.start_streams(
+        symbols=symbols,
+        interval=interval,
+        include_user_stream=include_user,
+    )
+
+
+@api_router.post(
+    "/streams/stop",
+    dependencies=[Depends(verify_api_key)],
+)
+def stop_websocket_streams() -> dict[str, Any]:
+    """Stop all active Binance WebSocket streams."""
+    return websocket_service.stop_streams()

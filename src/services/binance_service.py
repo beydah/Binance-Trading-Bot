@@ -7,6 +7,7 @@ from binance.client import Client
 
 from src.config import settings
 from src.constants import CANDLE_LIMIT, CANDLE_PERIODS
+from src.services import websocket_service
 from src.utils.logger import LOGGER
 
 T = TypeVar("T")
@@ -166,6 +167,13 @@ def get_ticker_price(
     retry_delay: float = 0.5,
 ) -> float:
     """Fetch the latest spot ticker price in USDT for the given coin."""
+    try:
+        cached_price = websocket_service.get_cached_price(coin)
+        if cached_price is not None:
+            return float(cached_price)
+    except Exception as exc:
+        LOGGER.debug("WebSocket price cache lookup failed for %s: %s", coin, exc)
+
     client = _require_client()
     symbol = _format_symbol(coin)
     return _with_retry(

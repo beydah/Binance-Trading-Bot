@@ -90,6 +90,104 @@ def test_readme_contains_required_sections() -> None:
     ]
     assert not missing_sections, f"Missing required README sections: {missing_sections}"
     assert "https://raw.githubusercontent.com/beydah/asset/main/banner/binance-trading-bot-upper.png" in text
+    assert "https://github.com/beydah/Binance-Trading-Bot/actions/workflows/ci.yml/badge.svg" in text
+    assert "https://img.shields.io/badge/GHCR-ghcr.io%2Fbeydah%2Fbinance--trading--bot-2496ED" in text
+    assert "60-Second Keyless Showcase Tour" in text
+
+
+EXPECTED_REST_ENDPOINTS: set[tuple[str, str]] = {
+    ("GET", "/api/v1/status"),
+    ("POST", "/api/v1/bot/start"),
+    ("POST", "/api/v1/bot/stop"),
+    ("GET", "/api/v1/market/{symbol}/analysis"),
+    ("POST", "/api/v1/ai/signal"),
+    ("POST", "/api/v1/backtest"),
+    ("GET", "/api/v1/wallet"),
+    ("GET", "/api/v1/coinlist"),
+    ("PUT", "/api/v1/coinlist"),
+    ("POST", "/api/v1/orders/market"),
+    ("POST", "/api/v1/orders/stop-loss"),
+    ("DELETE", "/api/v1/orders/stop-loss/{symbol}"),
+    ("POST", "/api/v1/orders/oco"),
+    ("DELETE", "/api/v1/orders/oco/{symbol}"),
+    ("GET", "/api/v1/ledger/pnl"),
+    ("GET", "/api/v1/ledger/orders"),
+    ("GET", "/api/v1/risk/status"),
+    ("POST", "/api/v1/risk/reset"),
+    ("GET", "/api/v1/streams/status"),
+    ("POST", "/api/v1/streams/start"),
+    ("POST", "/api/v1/streams/stop"),
+}
+
+EXPECTED_MCP_TOOLS: set[str] = {
+    "get_bot_status",
+    "analyze_market",
+    "interpret_signal_with_gemini",
+    "run_strategy_backtest",
+    "get_wallet_balances",
+    "manage_coinlist",
+    "place_spot_order",
+    "manage_stop_loss",
+    "place_oco_order",
+    "get_pnl_ledger",
+    "get_risk_status",
+    "reset_circuit_breaker",
+    "manage_websocket_streams",
+}
+
+
+def test_readme_rest_and_mcp_parity() -> None:
+    """readme.md must document the exact 21 /api/v1 endpoints, health/MCP mounts, and 13 MCP tools."""
+    text = README_PATH.read_text(encoding="utf-8")
+
+    for probe in ("/health/live", "/health/ready", "/mcp"):
+        assert probe in text, f"Missing endpoint {probe} in readme.md"
+
+    documented_api_routes = set(
+        re.findall(
+            r"\|\s*`(GET|POST|PUT|DELETE|PATCH)`\s*\|\s*`(/api/v1/[^`]+)`\s*\|",
+            text,
+        )
+    )
+    assert documented_api_routes == EXPECTED_REST_ENDPOINTS
+
+    mcp_section_match = re.search(
+        r"###\s+13\s+MCP\s+Tools\s+(.*?)(?:\n---|\n##\s)",
+        text,
+        re.DOTALL,
+    )
+    assert mcp_section_match is not None, "Missing '### 13 MCP Tools' section in readme.md"
+    documented_mcp_tools = set(
+        re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", mcp_section_match.group(1), re.MULTILINE)
+    )
+    assert documented_mcp_tools == EXPECTED_MCP_TOOLS
+
+
+def test_docs_reference_wave2_capabilities() -> None:
+    """documents/*.md must cover Wave 2 REST/MCP parity, OCO BIPS, DATABASE_URL, Circuit Breaker, WS, and GHCR."""
+    api_doc = (DOCS_DIR / "api-and-mcp.md").read_text(encoding="utf-8")
+    for _, path in EXPECTED_REST_ENDPOINTS:
+        assert path in api_doc, f"Missing REST path {path} in documents/api-and-mcp.md"
+    for tool_name in EXPECTED_MCP_TOOLS:
+        assert tool_name in api_doc, f"Missing MCP tool {tool_name} in documents/api-and-mcp.md"
+    assert "trailing_delta_bips" in api_doc
+
+    dokploy_doc = (DOCS_DIR / "dokploy-deployment.md").read_text(encoding="utf-8")
+    assert "ghcr.io/beydah/binance-trading-bot:latest" in dokploy_doc
+    assert "DATABASE_URL" in dokploy_doc
+    assert "MAX_DAILY_DRAWDOWN_PCT" in dokploy_doc
+
+    install_doc = (DOCS_DIR / "installation.md").read_text(encoding="utf-8")
+    assert "DATABASE_URL" in install_doc
+    assert "DEFAULT_TRAILING_DELTA_BIPS" in install_doc
+    assert "MAX_DAILY_DRAWDOWN_PCT" in install_doc
+    assert "ghcr.io/beydah/binance-trading-bot:latest" in install_doc
+
+    usage_doc = (DOCS_DIR / "usage.md").read_text(encoding="utf-8")
+    assert "DEFAULT_TRAILING_DELTA_BIPS" in usage_doc
+    assert "MAX_DAILY_DRAWDOWN_PCT" in usage_doc
+    assert "SQLite" in usage_doc and "WAL" in usage_doc
+    assert "authenticated" in usage_doc and "public" in usage_doc
 
 
 def test_dockerfile_contract() -> None:

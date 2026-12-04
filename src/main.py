@@ -9,6 +9,7 @@ from src.api.app import app
 from src.bot import main as BOT
 from src.config import get_settings
 from src.mcp.server import mcp
+from src.services.websocket_service import STREAM_MANAGER
 from src.utils.logger import LOGGER
 
 
@@ -58,8 +59,21 @@ def main(argv: list[str] | None = None) -> None:
         else:
             LOGGER.info("Telegram bot daemon skipped (enable_telegram_bot=False or token missing)")
 
-        LOGGER.info(f"Starting FastAPI + MCP server on {args.host}:{args.port}")
-        uvicorn.run(app, host=args.host, port=args.port)
+        ws_started = False
+        if active_settings.enable_websocket:
+            LOGGER.info("Starting Binance WebSocket stream manager")
+            try:
+                STREAM_MANAGER.start()
+                ws_started = True
+            except Exception as exc:
+                LOGGER.warning(f"WebSocket stream startup skipped: {exc}")
+
+        try:
+            LOGGER.info(f"Starting FastAPI + MCP server on {args.host}:{args.port}")
+            uvicorn.run(app, host=args.host, port=args.port)
+        finally:
+            if ws_started:
+                STREAM_MANAGER.stop()
         return
 
     if args.mode == "api":

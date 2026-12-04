@@ -169,6 +169,89 @@ def load_favoritelist():
     return load_csv("favoritelist.csv", [WALLET_HEADERS[0]])
 
 
+def _to_float(value: Any, default: float = 0.0) -> float:
+    """Convert a trade field to float safely."""
+    if value is None or value == "":
+        return default
+    return float(value)
+
+
+def _to_optional_float(value: Any) -> float | None:
+    """Convert an optional trade field to float or return None."""
+    if value is None or value == "":
+        return None
+    return float(value)
+
+
+def _to_optional_int(value: Any) -> int | None:
+    """Convert an optional trade field to int or return None."""
+    if value is None or value == "":
+        return None
+    return int(value)
+
+
+def _mirror_trade_to_ledger(row: dict[str, Any] | list[Any], record: list[Any]) -> None:
+    """Best-effort mirror a CSV trade record into the SQLAlchemy PnL ledger."""
+    try:
+        from src.data.database import resolve_database_url
+        from src.data.ledger import record_order_execution
+
+        if isinstance(row, dict):
+            timestamp = row.get("timestamp") or row.get("Timestamp") or (record[0] if len(record) > 0 else None)
+            symbol = str(row.get("symbol") or row.get("Symbol") or row.get("coin") or "").strip()
+            side = str(row.get("side") or row.get("Side") or "").strip()
+            quantity = _to_float(row.get("quantity") if "quantity" in row else row.get("Quantity"))
+            price = _to_float(row.get("price") if "price" in row else row.get("Price"))
+            usdt_raw = row.get("usdt_amount") if "usdt_amount" in row else row.get("USDT Amount")
+            usdt_amount = _to_optional_float(usdt_raw)
+            order_id = row.get("order_id") if "order_id" in row else row.get("Order ID")
+            status = str(row.get("status") or row.get("Status") or "FILLED").strip()
+            order_type = str(row.get("order_type") or row.get("Order Type") or "MARKET").strip()
+            order_list_id = row.get("order_list_id")
+            fee_usdt = _to_float(row.get("fee_usdt"), default=0.0)
+            stop_price = _to_optional_float(row.get("stop_price"))
+            take_profit_price = _to_optional_float(row.get("take_profit_price"))
+            trailing_delta_bips = _to_optional_int(row.get("trailing_delta_bips"))
+        else:
+            timestamp = record[0] if len(record) > 0 else None
+            symbol = str(record[1]).strip() if len(record) > 1 else ""
+            side = str(record[2]).strip() if len(record) > 2 else ""
+            quantity = _to_float(record[3]) if len(record) > 3 else 0.0
+            price = _to_float(record[4]) if len(record) > 4 else 0.0
+            usdt_amount = _to_optional_float(record[5]) if len(record) > 5 else None
+            order_id = record[6] if len(record) > 6 else None
+            status = str(record[7]).strip() if len(record) > 7 and record[7] else "FILLED"
+            order_type = "MARKET"
+            order_list_id = None
+            fee_usdt = 0.0
+            stop_price = None
+            take_profit_price = None
+            trailing_delta_bips = None
+
+        if not symbol or not side:
+            return
+
+        record_order_execution(
+            symbol=symbol,
+            side=side,
+            quantity=quantity,
+            price=price,
+            usdt_amount=usdt_amount,
+            order_type=order_type,
+            status=status,
+            exchange_order_id=str(order_id) if order_id not in (None, "") else None,
+            order_list_id=str(order_list_id) if order_list_id not in (None, "") else None,
+            fee_usdt=fee_usdt,
+            stop_price=stop_price,
+            take_profit_price=take_profit_price,
+            trailing_delta_bips=trailing_delta_bips,
+            created_at=timestamp,
+            db_url=resolve_database_url(data_dir=DATA_DIR),
+        )
+    except Exception as e:
+        LOGGER.warning(f"Best-effort ledger mirror skipped: {e}")
+
+
 def save_trade(row: dict[str, Any] | list[Any]) -> str | None:
     """Append a trade execution record to `trades.csv` in a thread-safe manner."""
     try:
@@ -195,6 +278,8 @@ def save_trade(row: dict[str, Any] | list[Any]) -> str | None:
                 if needs_header:
                     writer.writerow(TRADE_HEADERS)
                 writer.writerow(record)
+
+            _mirror_trade_to_ledger(row, record)
             return path
     except Exception as e:
         LOGGER.error(f"Error saving trade: {e}")

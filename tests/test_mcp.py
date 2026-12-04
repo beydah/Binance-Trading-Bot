@@ -20,6 +20,11 @@ EXPECTED_TOOLS = {
     "manage_coinlist",
     "place_spot_order",
     "manage_stop_loss",
+    "place_oco_order",
+    "get_pnl_ledger",
+    "get_risk_status",
+    "reset_circuit_breaker",
+    "manage_websocket_streams",
 }
 
 
@@ -33,10 +38,11 @@ def _parse_tool_result(result: Any) -> dict[str, Any]:
     return json.loads(text)
 
 
-async def test_mcp_lists_all_eight_expected_tools() -> None:
-    """mcp.list_tools() must expose all 8 expected trading and analysis tools."""
+async def test_mcp_lists_all_thirteen_expected_tools() -> None:
+    """mcp.list_tools() must expose all 13 expected trading, risk, ledger, and stream tools."""
     tools = await mcp.list_tools()
     tool_names = {tool.name for tool in tools}
+    assert len(tool_names) == 13
     assert tool_names == EXPECTED_TOOLS
 
 
@@ -288,6 +294,121 @@ async def test_mcp_tool_validation_edge_cases() -> None:
     assert "Unsupported action" in bad_sl["error"]
 
 
+async def test_mcp_call_wave2_oco_ledger_risk_and_streams() -> None:
+    """Verify the 5 Wave 2 MCP tools: OCO, PnL ledger, risk status/reset, and WebSocket streams."""
+    with patch(
+        "src.mcp.server.trading_service.place_oco_order",
+        return_value={
+            "success": True,
+            "symbol": "BTCUSDT",
+            "order_type": "OCO",
+            "order_list_id": "501",
+            "trailing_delta_bips": 200,
+        },
+    ) as mock_oco:
+        oco_res = _parse_tool_result(
+            await mcp.call_tool(
+                "place_oco_order",
+                {
+                    "symbol": "BTC",
+                    "quantity": 0.05,
+                    "take_profit_price": 70000.0,
+                    "stop_price": 62000.0,
+                    "trailing_delta_bips": 200,
+                },
+            )
+        )
+    mock_oco.assert_called_once_with(
+        coin="BTC",
+        quantity=0.05,
+        take_profit_price=70000.0,
+        take_profit_pct=None,
+        stop_price=62000.0,
+        trailing_delta_bips=200,
+    )
+    assert oco_res["success"] is True
+    assert oco_res["order_list_id"] == "501"
+
+    sample_summary = {
+        "days": 30,
+        "trades_count": 3,
+        "winning_trades": 2,
+        "losing_trades": 1,
+        "win_rate_pct": 66.67,
+        "gross_pnl_usdt": 210.0,
+        "total_fees_usdt": 3.0,
+        "net_pnl_usdt": 207.0,
+        "open_positions_count": 1,
+        "by_symbol": {},
+    }
+    with (
+        patch("src.mcp.server.ledger.get_pnl_summary", return_value=sample_summary),
+        patch("src.mcp.server.ledger.get_positions", return_value=[{"symbol": "ETHUSDT"}]),
+        patch("src.mcp.server.ledger.get_recent_orders", return_value=[{"id": 10}]) as mock_recent,
+    ):
+        ledger_res = _parse_tool_result(
+            await mcp.call_tool("get_pnl_ledger", {"days": 30, "include_orders": True})
+        )
+    mock_recent.assert_called_once_with(limit=50)
+    assert ledger_res["net_pnl_usdt"] == 207.0
+    assert len(ledger_res["open_positions"]) == 1
+    assert len(ledger_res["recent_orders"]) == 1
+
+    with patch(
+        "src.mcp.server.RISK_MANAGER.get_risk_status",
+        return_value={"state": "ACTIVE", "circuit_breaker_tripped": False},
+    ):
+        risk_res = _parse_tool_result(await mcp.call_tool("get_risk_status", {}))
+    assert risk_res["state"] == "ACTIVE"
+
+    with patch(
+        "src.mcp.server.RISK_MANAGER.reset_circuit_breaker",
+        return_value={"state": "ACTIVE", "circuit_breaker_tripped": False},
+    ) as mock_reset:
+        reset_res = _parse_tool_result(
+            await mcp.call_tool("reset_circuit_breaker", {"current_equity_usdt": 8500.0})
+        )
+    mock_reset.assert_called_once_with(current_equity_usdt=8500.0)
+    assert reset_res["state"] == "ACTIVE"
+
+    with (
+        patch("src.mcp.server.websocket_service.get_stream_status", return_value={"running": False}),
+        patch(
+            "src.mcp.server.websocket_service.start_streams",
+            return_value={"running": True, "mode": "public"},
+        ) as mock_ws_start,
+        patch(
+            "src.mcp.server.websocket_service.stop_streams",
+            return_value={"running": False, "mode": "stopped"},
+        ) as mock_ws_stop,
+    ):
+        ws_status = _parse_tool_result(
+            await mcp.call_tool("manage_websocket_streams", {"action": "status"})
+        )
+        assert ws_status["running"] is False
+
+        ws_start = _parse_tool_result(
+            await mcp.call_tool(
+                "manage_websocket_streams",
+                {"action": "start", "symbols": ["BTC", "ETH"], "interval": "5m"},
+            )
+        )
+        mock_ws_start.assert_called_once_with(symbols=["BTC", "ETH"], interval="5m")
+        assert ws_start["running"] is True
+
+        ws_stop = _parse_tool_result(
+            await mcp.call_tool("manage_websocket_streams", {"action": "stop"})
+        )
+        mock_ws_stop.assert_called_once_with()
+        assert ws_stop["mode"] == "stopped"
+
+        ws_bad = _parse_tool_result(
+            await mcp.call_tool("manage_websocket_streams", {"action": "restart"})
+        )
+        assert ws_bad["success"] is False
+        assert "Unsupported action" in ws_bad["error"]
+
+
 def test_mcp_server_cli_transports() -> None:
     """Verify MCP server CLI dispatches stdio and streamable-http transports."""
     from src.mcp import server as mcp_server
@@ -330,22 +451,28 @@ def test_unified_cli_modes(monkeypatch: pytest.MonkeyPatch) -> None:
     # --mode all without telegram enabled
     monkeypatch.setenv("ENABLE_TELEGRAM_BOT", "false")
     monkeypatch.setenv("TELEGRAM_TOKEN", "")
+    monkeypatch.setenv("ENABLE_WEBSOCKET", "false")
     get_settings.cache_clear()
     with (
         patch.object(app_main.uvicorn, "run") as mock_uvicorn_run,
         patch("src.main.threading.Thread") as mock_thread,
+        patch.object(app_main.STREAM_MANAGER, "start") as mock_ws_start,
     ):
         app_main.main(["--mode", "all", "--host", "0.0.0.0", "--port", "8000"])
         mock_thread.assert_not_called()
+        mock_ws_start.assert_not_called()
         mock_uvicorn_run.assert_called_once_with(app_main.app, host="0.0.0.0", port=8000)
 
-    # --mode all with telegram enabled and token configured
+    # --mode all with telegram and websocket enabled
     monkeypatch.setenv("ENABLE_TELEGRAM_BOT", "true")
     monkeypatch.setenv("TELEGRAM_TOKEN", "dummy-telegram-token")
+    monkeypatch.setenv("ENABLE_WEBSOCKET", "true")
     get_settings.cache_clear()
     with (
         patch.object(app_main.uvicorn, "run") as mock_uvicorn_run,
         patch("src.main.threading.Thread") as mock_thread,
+        patch.object(app_main.STREAM_MANAGER, "start") as mock_ws_start,
+        patch.object(app_main.STREAM_MANAGER, "stop") as mock_ws_stop,
     ):
         app_main.main(["--mode", "all"])
         mock_thread.assert_called_once_with(
@@ -354,6 +481,8 @@ def test_unified_cli_modes(monkeypatch: pytest.MonkeyPatch) -> None:
             daemon=True,
         )
         mock_thread.return_value.start.assert_called_once_with()
+        mock_ws_start.assert_called_once_with()
+        mock_ws_stop.assert_called_once_with()
         mock_uvicorn_run.assert_called_once()
     get_settings.cache_clear()
 

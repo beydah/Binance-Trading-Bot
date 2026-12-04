@@ -73,6 +73,15 @@ def test_openapi_schema_available(client):
     assert "/api/v1/status" in schema["paths"]
     assert "/api/v1/ai/signal" in schema["paths"]
     assert "/api/v1/orders/market" in schema["paths"]
+    assert "/api/v1/orders/oco" in schema["paths"]
+    assert "/api/v1/orders/oco/{symbol}" in schema["paths"]
+    assert "/api/v1/ledger/pnl" in schema["paths"]
+    assert "/api/v1/ledger/orders" in schema["paths"]
+    assert "/api/v1/risk/status" in schema["paths"]
+    assert "/api/v1/risk/reset" in schema["paths"]
+    assert "/api/v1/streams/status" in schema["paths"]
+    assert "/api/v1/streams/start" in schema["paths"]
+    assert "/api/v1/streams/stop" in schema["paths"]
 
 
 def test_api_key_auth_enforcement(client, fake_settings):
@@ -344,3 +353,159 @@ def test_mcp_mount_graceful_handling(fake_settings):
     ):
         app_no_mcp = create_app()
         assert app_no_mcp.state.mcp_mounted is False
+
+
+def test_oco_orders_endpoints(client, fake_settings):
+    fake_settings.api_secret_key = "oco-secret"
+    headers = {"X-API-Key": "oco-secret"}
+
+    oco_payload = {
+        "symbol": "BTC",
+        "quantity": 0.01,
+        "take_profit_price": 66000.0,
+        "stop_price": 62000.0,
+        "trailing_delta_bips": 200,
+    }
+    assert client.post("/api/v1/orders/oco", json=oco_payload).status_code == 401
+    assert client.delete("/api/v1/orders/oco/BTCUSDT").status_code == 401
+
+    with patch(
+        "src.api.routes.trading_service.place_oco_order",
+        return_value={
+            "success": True,
+            "symbol": "BTCUSDT",
+            "order_type": "OCO",
+            "status": "NEW",
+            "quantity": "0.01",
+            "take_profit_price": "66000",
+            "stop_price": "62000",
+            "trailing_delta_bips": 200,
+            "order_list_id": "321",
+        },
+    ) as mock_place_oco:
+        post_resp = client.post("/api/v1/orders/oco", json=oco_payload, headers=headers)
+    assert post_resp.status_code == 200
+    mock_place_oco.assert_called_once_with(
+        coin="BTC",
+        quantity=0.01,
+        usdt_amount=None,
+        take_profit_price=66000.0,
+        take_profit_pct=None,
+        stop_price=62000.0,
+        stop_limit_price=None,
+        trailing_delta_bips=200,
+    )
+    assert post_resp.json()["order_list_id"] == "321"
+
+    with patch(
+        "src.api.routes.trading_service.cancel_oco_order",
+        return_value={"success": True, "symbol": "BTCUSDT", "order_list_id": "321"},
+    ) as mock_cancel_oco:
+        del_resp = client.delete("/api/v1/orders/oco/BTCUSDT?order_list_id=321", headers=headers)
+    assert del_resp.status_code == 200
+    mock_cancel_oco.assert_called_once_with(coin="BTCUSDT", order_list_id=321)
+    assert del_resp.json()["success"] is True
+
+
+def test_ledger_endpoints(client, fake_settings):
+    fake_settings.api_secret_key = "ledger-secret"
+    headers = {"X-API-Key": "ledger-secret"}
+
+    assert client.get("/api/v1/ledger/pnl").status_code == 401
+    assert client.get("/api/v1/ledger/orders").status_code == 401
+
+    sample_summary = {
+        "days": 14,
+        "trades_count": 2,
+        "winning_trades": 2,
+        "losing_trades": 0,
+        "win_rate_pct": 100.0,
+        "gross_pnl_usdt": 150.0,
+        "total_fees_usdt": 1.5,
+        "net_pnl_usdt": 148.5,
+        "open_positions_count": 1,
+        "by_symbol": {"BTCUSDT": {"trades_count": 2, "net_pnl_usdt": 148.5}},
+    }
+    sample_positions = [{"symbol": "BTCUSDT", "quantity": 0.1, "avg_entry_price": 60000.0}]
+    sample_orders = [{"id": 1, "symbol": "BTCUSDT", "side": "BUY", "order_type": "MARKET"}]
+
+    with (
+        patch("src.api.routes.ledger.get_pnl_summary", return_value=sample_summary) as mock_pnl,
+        patch("src.api.routes.ledger.get_positions", return_value=sample_positions) as mock_pos,
+    ):
+        pnl_resp = client.get("/api/v1/ledger/pnl?days=14", headers=headers)
+    assert pnl_resp.status_code == 200
+    mock_pnl.assert_called_once_with(days=14)
+    mock_pos.assert_called_once_with(only_open=True)
+    assert pnl_resp.json()["net_pnl_usdt"] == 148.5
+    assert len(pnl_resp.json()["open_positions"]) == 1
+
+    with patch("src.api.routes.ledger.get_recent_orders", return_value=sample_orders) as mock_orders:
+        ord_resp = client.get("/api/v1/ledger/orders?limit=10&symbol=BTCUSDT", headers=headers)
+    assert ord_resp.status_code == 200
+    mock_orders.assert_called_once_with(limit=10, symbol="BTCUSDT")
+    assert ord_resp.json()["count"] == 1
+
+
+def test_risk_and_streams_endpoints(client, fake_settings):
+    fake_settings.api_secret_key = "ctrl-secret"
+    headers = {"X-API-Key": "ctrl-secret"}
+
+    assert client.post("/api/v1/risk/reset").status_code == 401
+    assert client.post("/api/v1/streams/start").status_code == 401
+    assert client.post("/api/v1/streams/stop").status_code == 401
+
+    with patch(
+        "src.api.routes.RISK_MANAGER.get_risk_status",
+        return_value={"state": "ACTIVE", "circuit_breaker_tripped": False},
+    ):
+        risk_get = client.get("/api/v1/risk/status")
+    assert risk_get.status_code == 200
+    assert risk_get.json()["state"] == "ACTIVE"
+
+    with patch(
+        "src.api.routes.RISK_MANAGER.reset_circuit_breaker",
+        return_value={"state": "ACTIVE", "circuit_breaker_tripped": False, "current_equity_usdt": 5000.0},
+    ) as mock_reset:
+        risk_post = client.post(
+            "/api/v1/risk/reset",
+            json={"current_equity_usdt": 5000.0},
+            headers=headers,
+        )
+    assert risk_post.status_code == 200
+    mock_reset.assert_called_once_with(current_equity_usdt=5000.0)
+    assert risk_post.json()["state"] == "ACTIVE"
+
+    with patch(
+        "src.api.routes.websocket_service.get_stream_status",
+        return_value={"running": False, "mode": "stopped"},
+    ):
+        ws_get = client.get("/api/v1/streams/status")
+    assert ws_get.status_code == 200
+    assert ws_get.json()["mode"] == "stopped"
+
+    with patch(
+        "src.api.routes.websocket_service.start_streams",
+        return_value={"running": True, "mode": "public", "subscribed_streams": ["btcusdt@kline_5m"]},
+    ) as mock_ws_start:
+        ws_start = client.post(
+            "/api/v1/streams/start",
+            json={"symbols": ["BTC"], "interval": "5m", "include_user_stream": False},
+            headers=headers,
+        )
+    assert ws_start.status_code == 200
+    mock_ws_start.assert_called_once_with(
+        symbols=["BTC"],
+        interval="5m",
+        include_user_stream=False,
+    )
+    assert ws_start.json()["running"] is True
+
+    with patch(
+        "src.api.routes.websocket_service.stop_streams",
+        return_value={"running": False, "mode": "stopped"},
+    ) as mock_ws_stop:
+        ws_stop = client.post("/api/v1/streams/stop", headers=headers)
+    assert ws_stop.status_code == 200
+    mock_ws_stop.assert_called_once_with()
+    assert ws_stop.json()["running"] is False

@@ -8,9 +8,10 @@ from mcp.server.mcpserver import MCPServer
 from src.ai import gemini_service
 from src.bot import handlers
 from src.config import get_settings
-from src.data import storage
-from src.services import binance_service, market_data_service, trading_service
+from src.data import ledger, storage
+from src.services import binance_service, market_data_service, trading_service, websocket_service
 from src.trading import strategy
+from src.trading.risk_manager import RISK_MANAGER
 
 mcp = MCPServer("Binance Trading Bot")
 
@@ -248,6 +249,73 @@ def manage_stop_loss(symbol: str, action: str = "place") -> dict[str, Any]:
         "coin": base_coin,
         "success": False,
         "error": f"Unsupported action: {action}. Expected 'place' or 'cancel'.",
+    }
+
+
+@mcp.tool()
+def place_oco_order(
+    symbol: str,
+    quantity: float | None = None,
+    take_profit_price: float | None = None,
+    take_profit_pct: float | None = None,
+    stop_price: float | None = None,
+    trailing_delta_bips: int | None = 200,
+) -> dict[str, Any]:
+    """Place a spot OCO SELL order with take-profit limit and trailing stop delta (BIPS)."""
+    return trading_service.place_oco_order(
+        coin=symbol,
+        quantity=quantity,
+        take_profit_price=take_profit_price,
+        take_profit_pct=take_profit_pct,
+        stop_price=stop_price,
+        trailing_delta_bips=trailing_delta_bips,
+    )
+
+
+@mcp.tool()
+def get_pnl_ledger(days: int = 30, include_orders: bool = True) -> dict[str, Any]:
+    """Return realized PnL summary, open positions, and recent ledger orders."""
+    summary = ledger.get_pnl_summary(days=days)
+    positions = ledger.get_positions(only_open=True)
+    orders = ledger.get_recent_orders(limit=50) if include_orders else []
+    return {
+        **summary,
+        "summary": summary,
+        "open_positions": positions,
+        "recent_orders": orders,
+    }
+
+
+@mcp.tool()
+def get_risk_status() -> dict[str, Any]:
+    """Return portfolio risk manager state, drawdown metrics, and circuit-breaker limits."""
+    return RISK_MANAGER.get_risk_status()
+
+
+@mcp.tool()
+def reset_circuit_breaker(current_equity_usdt: float | None = None) -> dict[str, Any]:
+    """Reset the daily drawdown circuit breaker back to ACTIVE."""
+    return RISK_MANAGER.reset_circuit_breaker(current_equity_usdt=current_equity_usdt)
+
+
+@mcp.tool()
+def manage_websocket_streams(
+    action: str = "status",
+    symbols: list[str] | None = None,
+    interval: str = "1m",
+) -> dict[str, Any]:
+    """Inspect, start, or stop real-time Binance WebSocket kline and user-data streams."""
+    normalized_action = action.strip().lower()
+    if normalized_action == "status":
+        return websocket_service.get_stream_status()
+    if normalized_action == "start":
+        return websocket_service.start_streams(symbols=symbols, interval=interval)
+    if normalized_action == "stop":
+        return websocket_service.stop_streams()
+    return {
+        "action": normalized_action,
+        "success": False,
+        "error": f"Unsupported action: {action}. Expected 'status', 'start', or 'stop'.",
     }
 
 

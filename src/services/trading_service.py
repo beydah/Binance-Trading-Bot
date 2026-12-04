@@ -3,11 +3,14 @@
 from datetime import datetime, timezone
 from typing import Any
 
+from src.config import get_settings
 from src.constants import STOP_LOSS_RATE
 from src.core import calculations as CALC
+from src.data import ledger
 from src.data import storage as STORE
 from src.services import binance_service as API
 from src.services import market_data_service as DATA
+from src.trading.risk_manager import RISK_MANAGER
 from src.utils.logger import LOGGER
 
 
@@ -44,6 +47,23 @@ def place_market_order(
             "side": normalized_side,
             "error": "Provide a positive quantity or usdt_amount",
         }
+
+    if normalized_side == "BUY":
+        check = RISK_MANAGER.evaluate_order(
+            symbol=symbol,
+            side=normalized_side,
+            notional_usdt=float(usdt_amount or 0.0),
+        )
+        if not check.get("allowed", False):
+            LOGGER.warning(f"MARKET BUY blocked by risk manager for {symbol}: {check.get('reason')}")
+            return {
+                "success": False,
+                "executed": False,
+                "circuit_breaker": True,
+                "symbol": symbol,
+                "side": normalized_side,
+                "error": check.get("reason", "Order blocked by portfolio risk manager"),
+            }
 
     try:
         filters = API.get_symbol_filters(base_coin)
@@ -93,6 +113,7 @@ def place_market_order(
 
         return {
             "success": True,
+            "executed": True,
             "symbol": symbol,
             "side": normalized_side,
             "quantity": aligned_qty,
@@ -105,6 +126,232 @@ def place_market_order(
     except Exception as e:
         LOGGER.error(f"MARKET {normalized_side} failed for {symbol}: {e}")
         return {"success": False, "symbol": symbol, "side": normalized_side, "error": str(e)}
+
+
+def place_oco_order(
+    coin: str,
+    quantity: float | None = None,
+    usdt_amount: float | None = None,
+    take_profit_price: float | None = None,
+    take_profit_pct: float | None = None,
+    stop_price: float | None = None,
+    stop_limit_price: float | None = None,
+    trailing_delta_bips: int | None = None,
+) -> dict[str, Any]:
+    """Place a Binance Spot OCO SELL order with take-profit limit and trailing stop-loss."""
+    base_coin, symbol = _normalize_coin(coin)
+    active_settings = get_settings()
+
+    if (quantity is None or quantity <= 0) and (usdt_amount is None or usdt_amount <= 0):
+        return {
+            "success": False,
+            "symbol": symbol,
+            "error": "Provide a positive quantity or usdt_amount",
+        }
+
+    bips = (
+        int(trailing_delta_bips)
+        if trailing_delta_bips is not None
+        else int(active_settings.default_trailing_delta_bips)
+    )
+    if bips < 10 or bips > 2000:
+        return {
+            "success": False,
+            "symbol": symbol,
+            "error": f"trailing_delta_bips must be between 10 and 2000, got {bips}",
+        }
+
+    try:
+        client = API.F_Get_Binance()
+        if client is None:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "error": "Binance client is not initialized",
+            }
+
+        filters = API.get_symbol_filters(base_coin)
+        price = API.get_ticker_price(base_coin)
+        if price <= 0:
+            return {"success": False, "symbol": symbol, "error": "Invalid ticker price"}
+
+        raw_qty = (
+            float(quantity)
+            if quantity is not None
+            else CALC.F_Find_Coin_Quantity(float(usdt_amount), price)
+        )
+        aligned_qty = CALC.align_order_quantity(
+            quantity=raw_qty,
+            min_qty=filters["min_qty"],
+            max_qty=filters["max_qty"],
+            step_size=filters.get("step_size"),
+            min_notional=filters.get("min_notional"),
+            price=price,
+        )
+        if aligned_qty is None:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "error": "Order quantity failed exchange filter alignment (minQty/maxQty/stepSize/minNotional)",
+            }
+
+        tick_size = filters.get("tick_size", "0")
+        if take_profit_price is not None:
+            raw_tp = float(take_profit_price)
+        else:
+            tp_pct = (
+                float(take_profit_pct)
+                if take_profit_pct is not None
+                else float(active_settings.default_take_profit_pct)
+            )
+            raw_tp = float(price) * (1.0 + tp_pct / 100.0)
+
+        aligned_tp = CALC.round_down_to_tick(raw_tp, tick_size)
+        if aligned_tp is None:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "error": f"take_profit_price cannot be aligned to tick size {tick_size}",
+            }
+
+        raw_stop = float(stop_price) if stop_price is not None else float(price) * STOP_LOSS_RATE
+        aligned_stop = CALC.round_down_to_tick(raw_stop, tick_size)
+        if aligned_stop is None:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "error": f"stop_price cannot be aligned to tick size {tick_size}",
+            }
+
+        if stop_limit_price is not None:
+            raw_stop_limit = float(stop_limit_price)
+        else:
+            raw_stop_limit = float(aligned_stop) * 0.995
+        aligned_stop_limit = CALC.round_down_to_tick(raw_stop_limit, tick_size) or aligned_stop
+
+        if float(aligned_tp) <= float(aligned_stop):
+            return {
+                "success": False,
+                "symbol": symbol,
+                "error": "take_profit_price must be greater than stop_price",
+            }
+
+        response = client.create_oco_order(
+            symbol=symbol,
+            side="SELL",
+            quantity=aligned_qty,
+            aboveType="LIMIT_MAKER",
+            abovePrice=aligned_tp,
+            belowType="STOP_LOSS_LIMIT",
+            belowStopPrice=aligned_stop,
+            belowPrice=aligned_stop_limit,
+            belowTrailingDelta=bips,
+            belowTimeInForce="GTC",
+        )
+
+        order_list_id = (
+            str(response.get("orderListId", "")) if isinstance(response, dict) else ""
+        )
+        exchange_order_id: str | None = None
+        if isinstance(response, dict):
+            orders = response.get("orders") or response.get("orderReports") or []
+            if orders and isinstance(orders[0], dict) and orders[0].get("orderId") is not None:
+                exchange_order_id = str(orders[0]["orderId"])
+
+        ledger.record_order_execution(
+            symbol=symbol,
+            side="SELL",
+            quantity=float(aligned_qty),
+            price=float(price),
+            usdt_amount=round(float(aligned_qty) * float(price), 4),
+            order_type="OCO",
+            status="NEW",
+            exchange_order_id=exchange_order_id,
+            order_list_id=order_list_id or None,
+            stop_price=float(aligned_stop),
+            take_profit_price=float(aligned_tp),
+            trailing_delta_bips=bips,
+        )
+        LOGGER.info(
+            f"OCO SELL placed: {aligned_qty} {symbol} (tp={aligned_tp}, sl={aligned_stop}, delta={bips}bps)"
+        )
+
+        return {
+            "success": True,
+            "symbol": symbol,
+            "side": "SELL",
+            "order_type": "OCO",
+            "status": "NEW",
+            "quantity": aligned_qty,
+            "price": float(price),
+            "take_profit_price": aligned_tp,
+            "stop_price": aligned_stop,
+            "stop_limit_price": aligned_stop_limit,
+            "trailing_delta_bips": bips,
+            "order_list_id": order_list_id,
+            "order": response,
+        }
+    except Exception as e:
+        LOGGER.error(f"OCO order failed for {symbol}: {e}")
+        return {"success": False, "symbol": symbol, "error": str(e)}
+
+
+def cancel_oco_order(coin: str, order_list_id: int | None = None) -> dict[str, Any]:
+    """Cancel an open Binance Spot OCO order list for `coin`."""
+    _, symbol = _normalize_coin(coin)
+    try:
+        client = API.F_Get_Binance()
+        if client is None:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "order_list_id": str(order_list_id) if order_list_id is not None else None,
+                "error": "Binance client is not initialized",
+            }
+
+        target_list_id = order_list_id
+        if target_list_id is None:
+            open_lists = client.get_open_oco_orders() or []
+            for entry in open_lists:
+                if isinstance(entry, dict) and str(entry.get("symbol", "")).upper() == symbol:
+                    if entry.get("orderListId") is not None:
+                        target_list_id = int(entry["orderListId"])
+                        break
+
+        if target_list_id is None:
+            return {
+                "success": False,
+                "symbol": symbol,
+                "order_list_id": None,
+                "error": f"No open OCO order list found for {symbol}",
+            }
+
+        if hasattr(client, "v3_delete_order_list"):
+            response = client.v3_delete_order_list(
+                symbol=symbol,
+                orderListId=int(target_list_id),
+            )
+        else:
+            response = client.cancel_order_list(
+                symbol=symbol,
+                orderListId=int(target_list_id),
+            )
+
+        LOGGER.info(f"OCO order list cancelled: {symbol} orderListId={target_list_id}")
+        return {
+            "success": True,
+            "symbol": symbol,
+            "order_list_id": str(target_list_id),
+            "order": response,
+        }
+    except Exception as e:
+        LOGGER.error(f"Cancel OCO failed for {symbol}: {e}")
+        return {
+            "success": False,
+            "symbol": symbol,
+            "order_list_id": str(order_list_id) if order_list_id is not None else None,
+            "error": str(e),
+        }
 
 
 def execute_market_buy(p_coin: str, p_quantity: float) -> bool:
