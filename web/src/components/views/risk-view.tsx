@@ -5,6 +5,7 @@ import NumberFlow from "@number-flow/react";
 import {
   Activity,
   Ban,
+  BarChart3,
   CheckCircle2,
   Gauge,
   Globe2,
@@ -57,6 +58,26 @@ const SECURITY_BOUNDARIES = [
   },
 ];
 
+function formatPairLabel(symbol: string): string {
+  if (symbol.endsWith("USDT") && symbol.length > 4) {
+    return `${symbol.slice(0, -4)}/USDT`;
+  }
+  return symbol;
+}
+
+function getCorrelationCellTone(value: number, isDiagonal: boolean): string {
+  if (isDiagonal) {
+    return "bg-muted/60 text-foreground font-semibold";
+  }
+  if (value >= 0.75) {
+    return "text-amber-600 dark:text-amber-400";
+  }
+  if (value <= 0.35) {
+    return "text-emerald-600 dark:text-emerald-400";
+  }
+  return "text-foreground";
+}
+
 export function RiskView({
   bundle,
   onToggleCircuitBreaker,
@@ -67,6 +88,7 @@ export function RiskView({
   const [syncingReset, setSyncingReset] = React.useState(false);
 
   const risk = bundle.riskStatus;
+  const portfolioVar = bundle.portfolioVar;
   const isTripped = risk.circuit_breaker_tripped || risk.state !== "ACTIVE";
   const maxDd = Math.max(0.5, risk.max_daily_drawdown_pct);
   const drawdownRatio = Math.min(1, risk.drawdown_pct / maxDd);
@@ -341,6 +363,214 @@ export function RiskView({
           </CardContent>
         </Card>
       </div>
+
+      {/* Multi-Asset Correlation & Value at Risk (VaR / CVaR) */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+          <div className="space-y-1">
+            <CardTitle className="flex items-center gap-2">
+              <BarChart3 className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
+              <span>Multi-Asset Correlation &amp; Value at Risk (VaR / CVaR)</span>
+            </CardTitle>
+            <CardDescription>
+              {portfolioVar.horizon_days}-Day horizon &middot; {portfolioVar.lookback_bars}-bar log-return covariance ({portfolioVar.observations} observations)
+            </CardDescription>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="outline" className="font-mono-num">
+              Vol {portfolioVar.portfolio_volatility_pct.toFixed(2)}% / day
+            </Badge>
+            <Badge variant="success" className="font-mono-num">
+              -{portfolioVar.diversification.diversification_benefit_pct.toFixed(1)}% Diversified
+            </Badge>
+          </div>
+        </CardHeader>
+
+        <CardContent className="space-y-5">
+          {/* Horizontal Separator-Divided VaR / CVaR Metric Strip (NO nested cards) */}
+          <div className="grid grid-cols-2 gap-4 lg:flex lg:items-stretch lg:gap-0">
+            <div className="flex-1 lg:pr-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Parametric VaR (95%)
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-foreground">
+                <NumberFlow
+                  locales="en-US"
+                  value={portfolioVar.parametric.var_95_pct}
+                  suffix="%"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              </p>
+              <p className="font-mono-num text-[11px] text-muted-foreground">
+                {formatCurrency(portfolioVar.parametric.var_95_usdt, 0)} at risk
+              </p>
+            </div>
+
+            <Separator orientation="vertical" className="hidden h-auto lg:block" />
+
+            <div className="flex-1 lg:px-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Parametric CVaR (95%)
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-amber-600 dark:text-amber-400">
+                <NumberFlow
+                  locales="en-US"
+                  value={portfolioVar.parametric.cvar_95_pct}
+                  suffix="%"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              </p>
+              <p className="font-mono-num text-[11px] text-muted-foreground">
+                ES {formatCurrency(portfolioVar.parametric.cvar_95_usdt, 0)}
+              </p>
+            </div>
+
+            <Separator orientation="vertical" className="hidden h-auto lg:block" />
+
+            <div className="flex-1 lg:px-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Parametric VaR (99%)
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-rose-600 dark:text-rose-400">
+                <NumberFlow
+                  locales="en-US"
+                  value={portfolioVar.parametric.var_99_pct}
+                  suffix="%"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              </p>
+              <p className="font-mono-num text-[11px] text-muted-foreground">
+                CVaR {portfolioVar.parametric.cvar_99_pct.toFixed(2)}% ({formatCurrency(portfolioVar.parametric.var_99_usdt, 0)})
+              </p>
+            </div>
+
+            <Separator orientation="vertical" className="hidden h-auto lg:block" />
+
+            <div className="flex-1 lg:px-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Historical VaR (95%)
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-foreground">
+                <NumberFlow
+                  locales="en-US"
+                  value={portfolioVar.historical.var_95_pct}
+                  suffix="%"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              </p>
+              <p className="font-mono-num text-[11px] text-muted-foreground">
+                CVaR {portfolioVar.historical.cvar_95_pct.toFixed(2)}% ({formatCurrency(portfolioVar.historical.cvar_95_usdt, 0)})
+              </p>
+            </div>
+
+            <Separator orientation="vertical" className="hidden h-auto lg:block" />
+
+            <div className="col-span-2 flex-1 lg:pl-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Diversification Benefit (95%)
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-emerald-600 dark:text-emerald-400">
+                <NumberFlow
+                  locales="en-US"
+                  value={portfolioVar.diversification.diversification_benefit_pct}
+                  suffix="%"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              </p>
+              <p className="font-mono-num text-[11px] text-muted-foreground">
+                {formatCurrency(portfolioVar.diversification.standalone_var_95_usdt, 0)} standalone &rarr;{" "}
+                {formatCurrency(portfolioVar.diversification.diversified_var_95_usdt, 0)}
+              </p>
+            </div>
+          </div>
+
+          <Separator />
+
+          {/* Pearson Correlation Matrix Table */}
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-xs font-medium text-foreground">
+                Pearson Log-Return Correlation Matrix
+              </p>
+              <span className="font-mono-num text-[11px] text-muted-foreground">
+                Portfolio Exposure {formatCurrency(portfolioVar.portfolio_value_usdt, 2)} &middot; Equal-Weighted Baseline
+              </span>
+            </div>
+
+            <div
+              tabIndex={0}
+              role="region"
+              aria-labelledby="correlation-matrix-caption"
+              className="overflow-hidden rounded-md border border-border"
+            >
+              <Table>
+                <caption id="correlation-matrix-caption" className="sr-only">
+                  Multi-asset Pearson correlation matrix and standalone 1-day volatility
+                </caption>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead scope="col">Asset</TableHead>
+                    <TableHead scope="col" className="text-right">
+                      Weight
+                    </TableHead>
+                    <TableHead scope="col" className="text-right">
+                      1D Vol
+                    </TableHead>
+                    {portfolioVar.symbols.map((colSymbol) => (
+                      <TableHead
+                        key={colSymbol}
+                        scope="col"
+                        className="text-right font-mono-num"
+                      >
+                        {formatPairLabel(colSymbol)}
+                      </TableHead>
+                    ))}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {portfolioVar.symbols.map((rowSymbol) => {
+                    const weightPct = (portfolioVar.weights[rowSymbol] ?? 0) * 100;
+                    const assetVol = portfolioVar.asset_volatilities_pct[rowSymbol] ?? 0;
+                    return (
+                      <TableRow key={rowSymbol}>
+                        <th
+                          scope="row"
+                          className="px-3 py-2.5 text-left font-mono-num text-xs font-medium text-foreground whitespace-nowrap"
+                        >
+                          {formatPairLabel(rowSymbol)}
+                        </th>
+                        <TableCell className="text-right font-mono-num text-muted-foreground">
+                          {weightPct.toFixed(1)}%
+                        </TableCell>
+                        <TableCell className="text-right font-mono-num text-muted-foreground">
+                          {assetVol.toFixed(2)}%
+                        </TableCell>
+                        {portfolioVar.symbols.map((colSymbol) => {
+                          const corr =
+                            portfolioVar.correlation_matrix[rowSymbol]?.[colSymbol] ??
+                            (rowSymbol === colSymbol ? 1.0 : 0.0);
+                          const isDiag = rowSymbol === colSymbol;
+                          return (
+                            <TableCell
+                              key={`${rowSymbol}-${colSymbol}`}
+                              className={cn(
+                                "text-right font-mono-num",
+                                getCorrelationCellTone(corr, isDiag)
+                              )}
+                            >
+                              {corr.toFixed(2)}
+                            </TableCell>
+                          );
+                        })}
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* 5-Exchange CCXT Table */}
       <Card>

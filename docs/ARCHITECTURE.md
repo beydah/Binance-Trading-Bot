@@ -1,6 +1,6 @@
 # System Architecture, Strategy Engine & API/MCP Reference
 
-This document consolidates the core architecture, quantitative trading algorithms, **Walk-Forward Parameter Optimizer**, **CCXT 5-Exchange Adapter**, **SQLAlchemy 2.0 PnL Ledger**, **Real-Time WebSocket Streams**, **Prometheus & OpenTelemetry Observability Pipeline**, **Telegram ChatOps Usage Guide**, and the complete **25-route REST API + 16-tool MCP Reference** for **Binance Trading Bot**.
+This document consolidates the core architecture, quantitative trading algorithms, **Walk-Forward Parameter Optimizer**, **CCXT 5-Exchange Adapter**, **SQLAlchemy 2.0 PnL Ledger**, **Modern `websockets.asyncio.client.connect` Stream Engine**, **Prometheus, Grafana & OpenTelemetry Observability Pipeline**, **Telegram ChatOps Usage Guide**, and the complete **27-route REST API + 17-tool MCP Reference** for **Binance Trading Bot**.
 
 ---
 
@@ -19,8 +19,8 @@ flowchart TB
 
     subgraph ControlPlane["Authenticated Control Plane & Runtime Orchestrator (src/main.py)"]
         AuthBoundary["ASGI Auth Boundary (src/api/app.py & routes.py)<br/>Constant-time secrets.compare_digest on /mcp, /metrics, /api/v1/*"]
-        FastAPI["FastAPI Control Plane<br/>25 /api/v1/* routes + /metrics + /health/{live,ready}"]
-        MCPServer["Official 16-Tool MCP Server<br/>(src/mcp/server.py)"]
+        FastAPI["FastAPI Control Plane<br/>27 /api/v1/* routes + /metrics + /health/{live,ready}"]
+        MCPServer["Official 17-Tool MCP Server<br/>(src/mcp/server.py)"]
         BotLoop["Telegram Handlers & Scheduler<br/>(src/bot/main.py)"]
     end
 
@@ -36,7 +36,7 @@ flowchart TB
     subgraph Infrastructure["Exchanges, Streams & Persistence"]
         BinanceSvc["Binance Spot Service & Filters<br/>(src/services/binance_service.py, trading_service.py)"]
         CCXT["CCXT 5-Exchange Adapter<br/>(src/services/exchange_adapter.py)"]
-        Streams["RealtimeStreamManager Watchdog<br/>(src/services/websocket_service.py)"]
+        Streams["RealtimeStreamManager + ModernBinanceWebsocketClient<br/>(src/services/websocket_service.py · websockets.asyncio.client.connect)"]
         Ledger["SQLAlchemy 2.0 Ledger<br/>(SQLite WAL / PostgreSQL)"]
         CSV["Path-Safe CSV & Watchlist Store<br/>(.data/ is_relative_to guard & logs/bot.log)"]
     end
@@ -168,11 +168,21 @@ Configured via `.env` and persisted across restarts in the `daily_equity` table:
 
 Inspect state via `GET /api/v1/risk/status` (or MCP `get_risk_status`) and reset intentionally via `POST /api/v1/risk/reset` (or MCP `reset_circuit_breaker`).
 
+### Multi-Asset Portfolio VaR, CVaR & Correlation (`calculate_portfolio_var`)
+
+`PortfolioRiskManager.calculate_portfolio_var()` (`src/trading/risk_manager.py`) quantifies multi-asset spot portfolio tail risk across up to `12` symbols using either historical market/CSV candles or caller-supplied `price_series_by_symbol`:
+
+- **Correlation & Covariance**: Computes log returns across aligned lookback bars (`3..1000`), a symmetric Pearson correlation matrix (`correlation_matrix`), and a sample covariance matrix (`covariance_matrix`).
+- **Parametric & Historical VaR / CVaR**: Reports 1-day or multi-day (`horizon_days` 1..365) 95% and 99% Value at Risk (`var_95_pct`, `var_95_usdt`, `var_99_pct`, `var_99_usdt`) and Expected Shortfall / CVaR (`cvar_95_pct`, `cvar_95_usdt`, `cvar_99_pct`, `cvar_99_usdt`) alongside `diversification_benefit_pct` and `diversification_savings_usdt`.
+- **Interfaces & Telemetry**: Exposed via `GET /api/v1/risk/var`, `POST /api/v1/risk/var`, and MCP `calculate_portfolio_var`, and updates the Prometheus gauge `bot_portfolio_var_95_pct`.
+
 ---
 
 ## 6. Real-Time WebSocket Streams, SQLAlchemy 2.0 Ledger & Observability Pipeline
 
-### WebSocket Stream Modes (`src/services/websocket_service.py`)
+### WebSocket Stream Modes & Asyncio Engine (`src/services/websocket_service.py`)
+
+`RealtimeStreamManager` uses `ModernBinanceWebsocketClient` built directly on `websockets.asyncio.client.connect` (eliminating legacy `ThreadedWebsocketManager` deprecation warnings) inside a dedicated background event loop thread (`binance-modern-ws`). It connects via Binance's combined `/stream?streams=...` endpoint with configurable `ping_interval` / `ping_timeout`, exponential-backoff reconnection, stream subscription coalescing, and automatic `listenKey` keepalive (`_keepalive_loop`).
 
 | Mode | Trigger | Behavior |
 | :--- | :--- | :--- |
@@ -200,8 +210,11 @@ If no message arrives within `WS_STALE_TIMEOUT_SECONDS` (default `90`), `check_w
   - `bot_http_requests_total` (`method`, `route`, `status_code`) & `bot_http_request_duration_seconds` (`method`, `route`) — recorded by `record_http_telemetry` ASGI middleware using normalized route templates (`request.scope["route"].path` or `"unmatched"`) to guarantee low label cardinality.
   - `bot_order_executions_total` (`symbol`, `side`, `order_type`, `status`) & `bot_order_latency_seconds` (`order_type`).
   - `bot_ws_reconnects_total` (`stream_type`) & `bot_ws_active_streams` (`stream_type`).
-  - `bot_daily_drawdown_pct` & `bot_circuit_breaker_tripped`.
+  - `bot_daily_drawdown_pct`, `bot_circuit_breaker_tripped`, & `bot_portfolio_var_95_pct`.
   - `bot_gemini_requests_total` (`model`, `outcome`) & `bot_gemini_latency_seconds` (`model`).
+- **Prebuilt Prometheus & Grafana Configs**:
+  - [`deploy/prometheus/prometheus.yml`](/deploy/prometheus/prometheus.yml) provides a 15-second scrape configuration for `/metrics`.
+  - [`deploy/grafana/binance-bot-dashboard.json`](/deploy/grafana/binance-bot-dashboard.json) provides a ready-to-import Grafana dashboard (`${DS_PROMETHEUS}`) visualizing circuit breaker state, daily drawdown, portfolio VaR, WebSocket stream health, HTTP request rates/latency, order executions, and Gemini AI metrics.
 - **Exposition & Snapshot Endpoints**:
   - `GET /metrics` returns Prometheus exposition format (`CONTENT_TYPE_LATEST`) via `render_prometheus_metrics()`, or HTTP `404` when `METRICS_ENABLED=false`.
   - `GET /api/v1/telemetry` and MCP `get_telemetry_summary` return `get_telemetry_snapshot()`, serializing metric families and recent spans.
@@ -236,7 +249,7 @@ When running in `bot` or `all` mode with `ENABLE_SCHEDULER=true`, the background
 
 ## 8. Complete REST API Reference (`/api/v1`) & Auth Boundary
 
-When `API_SECRET_KEY` is non-empty in `.env`, the ASGI security boundary protects **`/mcp` (and `/mcp/*`), `/metrics`, and all 25 `/api/v1/*` routes** using constant-time `secrets.compare_digest` comparison:
+When `API_SECRET_KEY` is non-empty in `.env`, the ASGI security boundary protects **`/mcp` (and `/mcp/*`), `/metrics`, and all 27 `/api/v1/*` routes** using constant-time `secrets.compare_digest` comparison:
 
 ```http
 X-API-Key: your_api_secret_key_here
@@ -258,7 +271,7 @@ X-API-Key: your_api_secret_key_here
 | `GET` | `/metrics` | `X-API-Key` / `Bearer` (when set) | `200 OK` / `404` | Prometheus metrics exposition (`404` if `METRICS_ENABLED=false`) |
 | `POST` | `/mcp` | `X-API-Key` / `Bearer` (when set) | `200 OK` | Official MCP Streamable HTTP endpoint (`enforce_mcp_auth` ASGI middleware) |
 
-### All 25 `/api/v1` Routes
+### All 27 `/api/v1` Routes
 
 | Method | Endpoint | Auth | Description |
 | :--- | :--- | :--- | :--- |
@@ -282,9 +295,11 @@ X-API-Key: your_api_secret_key_here
 | `GET` | `/api/v1/ledger/orders` | `X-API-Key` | Query recent order executions (`?limit=50&symbol=BTCUSDT`) |
 | `GET` | `/api/v1/risk/status` | `X-API-Key` | Inspect daily equity snapshot, drawdown %, and circuit breaker state |
 | `POST` | `/api/v1/risk/reset` | `X-API-Key` | Reset a tripped daily drawdown circuit breaker back to `ACTIVE` |
+| `GET` | `/api/v1/risk/var` | `X-API-Key` | Compute multi-asset Pearson correlation and parametric/historical VaR & CVaR |
+| `POST` | `/api/v1/risk/var` | `X-API-Key` | Compute custom or market-data portfolio VaR/CVaR and correlation matrix |
 | `GET` | `/api/v1/streams/status` | `X-API-Key` | Inspect WebSocket stream mode (`stopped`/`public`/`authenticated`) and counters |
 | `POST` | `/api/v1/streams/start` | `X-API-Key` | Start Binance kline and optional user-data WebSocket streams |
-| `POST` | `/api/v1/streams/stop` | `X-API-Key` | Stop active `ThreadedWebsocketManager` streams cleanly |
+| `POST` | `/api/v1/streams/stop` | `X-API-Key` | Stop active `ModernBinanceWebsocketClient` streams cleanly |
 | `GET` | `/api/v1/exchanges` | `X-API-Key` | List all 5 supported CCXT spot exchange adapters and metadata |
 | `GET` | `/api/v1/exchanges/{exchange_id}/ticker/{symbol}` | `X-API-Key` | Fetch normalized ticker data for `{symbol}` from `{exchange_id}` |
 
@@ -326,7 +341,7 @@ curl -fsS -X POST \
 
 ---
 
-## 9. Official 16-Tool MCP Server
+## 9. Official 17-Tool MCP Server
 
 The Model Context Protocol server (`src/mcp/server.py`) supports both local `stdio` and remote Streamable HTTP (`/mcp`).
 
@@ -366,7 +381,7 @@ The Model Context Protocol server (`src/mcp/server.py`) supports both local `std
 }
 ```
 
-### All 16 MCP Tools
+### All 17 MCP Tools
 
 | Tool Name | Category | Key Inputs | Description |
 | :--- | :--- | :--- | :--- |
@@ -383,6 +398,7 @@ The Model Context Protocol server (`src/mcp/server.py`) supports both local `std
 | `get_pnl_ledger` | Ledger | `days`, `include_orders` | Queries realized PnL summary, open positions, and recent SQLAlchemy ledger orders |
 | `get_risk_status` | Risk Guard | None | Returns daily equity drawdown, position limits, and circuit breaker state |
 | `reset_circuit_breaker` | Risk Guard | `current_equity_usdt` | Resets a tripped `MAX_DAILY_DRAWDOWN_PCT` circuit breaker back to `ACTIVE` |
+| `calculate_portfolio_var` | Risk Guard | `symbols`, `weights`, `portfolio_value_usdt`, `horizon_days`, `period`, `lookback_bars`, `price_series_by_symbol` | Computes multi-asset Pearson correlation, parametric/historical VaR & CVaR, and diversification benefit |
 | `manage_websocket_streams` | Streams | `action` (`status`/`start`/`stop`), `symbols`, `interval` | Inspects, starts, or stops real-time kline and user-data WebSocket streams |
 | `list_supported_exchanges` | Multi-Exchange | `exchange_id`, `symbol` | Lists all 5 supported CCXT spot exchanges or fetches a normalized ticker for an exchange |
 | `get_telemetry_summary` | Observability | None | Returns JSON summary of collected Prometheus metrics and bounded OpenTelemetry spans |

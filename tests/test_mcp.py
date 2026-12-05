@@ -24,6 +24,7 @@ EXPECTED_TOOLS = {
     "get_pnl_ledger",
     "get_risk_status",
     "reset_circuit_breaker",
+    "calculate_portfolio_var",
     "manage_websocket_streams",
     "optimize_strategy_parameters",
     "list_supported_exchanges",
@@ -41,11 +42,11 @@ def _parse_tool_result(result: Any) -> dict[str, Any]:
     return json.loads(text)
 
 
-async def test_mcp_lists_all_sixteen_expected_tools() -> None:
-    """mcp.list_tools() must expose all 16 expected trading, telemetry, optimization, exchange, risk, ledger, and stream tools."""
+async def test_mcp_lists_all_seventeen_expected_tools() -> None:
+    """mcp.list_tools() must expose all 17 expected trading, telemetry, optimization, exchange, risk, ledger, and stream tools."""
     tools = await mcp.list_tools()
     tool_names = {tool.name for tool in tools}
-    assert len(tool_names) == 16
+    assert len(tool_names) == 17
     assert tool_names == EXPECTED_TOOLS
 
 
@@ -373,6 +374,42 @@ async def test_mcp_call_wave2_oco_ledger_risk_and_streams() -> None:
         )
     mock_reset.assert_called_once_with(current_equity_usdt=8500.0)
     assert reset_res["state"] == "ACTIVE"
+
+    sample_var = {
+        "symbols": ["BTCUSDT", "ETHUSDT"],
+        "portfolio_value_usdt": 10000.0,
+        "horizon_days": 1,
+        "parametric": {"var_95_pct": 4.2, "var_95_usdt": 420.0},
+        "historical": {"var_95_pct": 4.5, "var_95_usdt": 450.0},
+        "diversification_benefit_pct": 11.5,
+    }
+    with patch(
+        "src.mcp.server.RISK_MANAGER.calculate_portfolio_var",
+        return_value=sample_var,
+    ) as mock_var:
+        var_res = _parse_tool_result(
+            await mcp.call_tool(
+                "calculate_portfolio_var",
+                {
+                    "symbols": ["BTCUSDT", "ETHUSDT"],
+                    "portfolio_value_usdt": 10000.0,
+                    "horizon_days": 1,
+                    "period": "1d",
+                    "lookback_bars": 120,
+                },
+            )
+        )
+    mock_var.assert_called_once_with(
+        symbols=["BTCUSDT", "ETHUSDT"],
+        weights=None,
+        portfolio_value_usdt=10000.0,
+        horizon_days=1,
+        period="1d",
+        lookback_bars=120,
+        price_series_by_symbol=None,
+    )
+    assert var_res["parametric"]["var_95_pct"] == 4.2
+    assert var_res["diversification_benefit_pct"] == 11.5
 
     with (
         patch("src.mcp.server.websocket_service.get_stream_status", return_value={"running": False}),

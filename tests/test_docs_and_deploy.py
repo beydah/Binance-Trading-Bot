@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -54,6 +55,8 @@ EXPECTED_REST_ENDPOINTS: set[tuple[str, str]] = {
     ("GET", "/api/v1/ledger/orders"),
     ("GET", "/api/v1/risk/status"),
     ("POST", "/api/v1/risk/reset"),
+    ("GET", "/api/v1/risk/var"),
+    ("POST", "/api/v1/risk/var"),
     ("GET", "/api/v1/streams/status"),
     ("POST", "/api/v1/streams/start"),
     ("POST", "/api/v1/streams/stop"),
@@ -75,6 +78,7 @@ EXPECTED_MCP_TOOLS: set[str] = {
     "get_pnl_ledger",
     "get_risk_status",
     "reset_circuit_breaker",
+    "calculate_portfolio_var",
     "manage_websocket_streams",
     "list_supported_exchanges",
     "get_telemetry_summary",
@@ -231,7 +235,7 @@ def test_showcase_assets_and_gif_frame_count() -> None:
 
 
 async def test_docs_readme_rest_and_mcp_parity() -> None:
-    """docs/README.md must match live FastAPI OpenAPI /api/v1 routes (25) and mcp.list_tools() (16)."""
+    """docs/README.md must match live FastAPI OpenAPI /api/v1 routes (27) and mcp.list_tools() (17)."""
     text = README_PATH.read_text(encoding="utf-8")
 
     for probe in ("/health/live", "/health/ready", "/metrics", "/mcp"):
@@ -254,27 +258,37 @@ async def test_docs_readme_rest_and_mcp_parity() -> None:
             text,
         )
     )
-    assert len(documented_api_routes) == 25
+    assert len(documented_api_routes) == 27
     assert documented_api_routes == live_api_routes
 
     mcp_section_match = re.search(
-        r"###\s+16\s+MCP\s+Tools\s+(.*?)(?:\n---|\n##\s)",
+        r"###\s+17\s+MCP\s+Tools\s+(.*?)(?:\n---|\n##\s)",
         text,
         re.DOTALL,
     )
-    assert mcp_section_match is not None, "Missing '### 16 MCP Tools' section in docs/README.md"
+    assert mcp_section_match is not None, "Missing '### 17 MCP Tools' section in docs/README.md"
     documented_mcp_tools = set(
         re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", mcp_section_match.group(1), re.MULTILINE)
     )
 
     live_mcp_tools = {tool.name for tool in await mcp.list_tools()}
     assert live_mcp_tools == EXPECTED_MCP_TOOLS
-    assert len(documented_mcp_tools) == 16
+    assert len(documented_mcp_tools) == 17
     assert documented_mcp_tools == live_mcp_tools
 
 
 def test_canonical_docs_cover_core_capabilities() -> None:
-    """docs/ARCHITECTURE.md, DEPLOYMENT.md, CONTRIBUTING.md, and SECURITY.md must cover required capabilities."""
+    """docs/README.md, ARCHITECTURE.md, DEPLOYMENT.md, CONTRIBUTING.md, and SECURITY.md must cover required capabilities."""
+    readme_doc = README_PATH.read_text(encoding="utf-8")
+    for keyword in (
+        "ModernBinanceWebsocketClient",
+        "websockets.asyncio.client.connect",
+        "deploy/grafana/binance-bot-dashboard.json",
+        "deploy/prometheus/prometheus.yml",
+        "calculate_portfolio_var",
+    ):
+        assert keyword in readme_doc, f"Missing {keyword} in docs/README.md"
+
     arch_doc = (DOCS_DIR / "ARCHITECTURE.md").read_text(encoding="utf-8")
     for _, path in EXPECTED_REST_ENDPOINTS:
         assert path in arch_doc, f"Missing REST path {path} in docs/ARCHITECTURE.md"
@@ -291,6 +305,10 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "/metrics",
         "BoundedInMemorySpanExporter",
         "secrets.compare_digest",
+        "ModernBinanceWebsocketClient",
+        "websockets.asyncio.client.connect",
+        "deploy/grafana/binance-bot-dashboard.json",
+        "deploy/prometheus/prometheus.yml",
     ):
         assert keyword in arch_doc, f"Missing {keyword} in docs/ARCHITECTURE.md"
 
@@ -309,6 +327,8 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "OTEL_EXPORTER_OTLP_ENDPOINT",
         "CORS_ALLOWED_ORIGINS",
         "scrape_configs",
+        "deploy/grafana/binance-bot-dashboard.json",
+        "deploy/prometheus/prometheus.yml",
     ):
         assert keyword in deploy_doc, f"Missing {keyword} in docs/DEPLOYMENT.md"
 
@@ -320,6 +340,9 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "scripts/capture_showcase.py",
         "npm run build",
         "/LICENSE",
+        "pip-audit",
+        "npm audit",
+        "asyncio_default_fixture_loop_scope",
     ):
         assert keyword in contrib_doc, f"Missing {keyword} in docs/CONTRIBUTING.md"
 
@@ -336,8 +359,27 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "python-dotenv>=1.2.2",
         "mcp>=2.3.0",
         "pytest>=9.0.3",
+        "pip-audit",
+        "npm audit",
+        "asyncio_default_fixture_loop_scope",
     ):
         assert keyword in sec_doc, f"Missing {keyword} in docs/SECURITY.md"
+
+
+def test_deploy_observability_configs_exist_and_valid() -> None:
+    """Grafana dashboard and Prometheus scrape config under deploy/ must exist and parse cleanly."""
+    grafana_path = REPO_ROOT / "deploy" / "grafana" / "binance-bot-dashboard.json"
+    prometheus_path = REPO_ROOT / "deploy" / "prometheus" / "prometheus.yml"
+
+    assert grafana_path.is_file(), f"Missing Grafana dashboard: {grafana_path}"
+    grafana_payload = json.loads(grafana_path.read_text(encoding="utf-8"))
+    assert isinstance(grafana_payload.get("panels"), list) and grafana_payload["panels"]
+    assert "DS_PROMETHEUS" in grafana_path.read_text(encoding="utf-8")
+
+    assert prometheus_path.is_file(), f"Missing Prometheus config: {prometheus_path}"
+    prom_text = prometheus_path.read_text(encoding="utf-8")
+    assert "scrape_configs:" in prom_text
+    assert "/metrics" in prom_text
 
 
 def test_dockerfile_contract() -> None:

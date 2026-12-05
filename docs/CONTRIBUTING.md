@@ -61,6 +61,7 @@ See the [Deployment Guide](DEPLOYMENT.md) for full `.env` and Docker details.
 - **Logging**: Use `LOGGER` from `src/utils/logger.py` instead of `print()`.
 - **Next.js / TypeScript**: Keep UI components cleanly typed under `web/src/components/` (`AppSidebar`, `DashboardShell`, `shadcn/ui` Zinc tokens, `<NumberFlow>`), preserve keyless demo fallback behavior in `web/src/lib/api-client.ts`, and verify production compilation with `npm run build` and `npm run lint`.
 - **Canonical 5-File `docs/` Layout**: Keep documentation consolidated inside the 5 canonical `UPPER_SNAKE_CASE.md` files under `docs/` (`README.md`, `ARCHITECTURE.md`, `DEPLOYMENT.md`, `CONTRIBUTING.md`, `SECURITY.md`) with zero `.md` files and uppercase `LICENSE` at repository root.
+- **Zero-Warning `pytest` Async Configuration**: [`pyproject.toml`](/pyproject.toml) configures `asyncio_mode = "auto"`, `asyncio_default_fixture_loop_scope = "function"`, `asyncio_default_test_loop_scope = "function"`, and targeted third-party `filterwarnings` so `pytest -v tests` runs cleanly with zero warnings; do not introduce unawaited coroutines or deprecated event-loop fixtures.
 
 ---
 
@@ -72,16 +73,18 @@ Run the complete offline Python test suite (including `tests/test_telemetry.py` 
 pytest -v tests
 ```
 
-Run static contract tests (canonical 5-file `docs/` structure, link integrity, 25-route REST & 16-tool MCP parity, showcase GIF frame count, Dockerfile/Compose/CI checks):
+Run static contract tests (canonical 5-file `docs/` structure, link integrity, 27-route REST & 17-tool MCP parity, showcase GIF frame count, Dockerfile/Compose/CI checks):
 
 ```bash
 python -m pytest -q -m static
 ```
 
-Verify the Next.js 16 Zinc Control Plane lint and production build checks:
+Verify the Next.js 16 Zinc Control Plane lint, audit, and production build checks, plus Python dependency vulnerability scanning (mirroring [`.github/workflows/ci.yml`](/.github/workflows/ci.yml)):
 
 ```bash
+pip-audit -r requirements.txt
 cd web
+npm audit --audit-level=moderate
 npm run lint
 npm run build
 ```

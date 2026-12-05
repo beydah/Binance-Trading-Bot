@@ -12,6 +12,7 @@ sqlalchemy>=2.0.30
 schedule>=1.2.2
 fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
+websockets>=14.0
 mcp>=2.3.0
 google-genai>=2.30.1
 prometheus-client>=0.21.0

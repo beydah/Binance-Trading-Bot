@@ -178,6 +178,44 @@ export interface ExchangeMatrixRow {
   allocationPct: number;
 }
 
+export interface VarMethodMetrics {
+  var_95_pct: number;
+  var_95_usdt: number;
+  cvar_95_pct: number;
+  cvar_95_usdt: number;
+  var_99_pct: number;
+  var_99_usdt: number;
+  cvar_99_pct: number;
+  cvar_99_usdt: number;
+}
+
+export interface PortfolioDiversificationSummary {
+  standalone_var_95_pct: number;
+  standalone_var_95_usdt: number;
+  diversified_var_95_pct: number;
+  diversified_var_95_usdt: number;
+  diversification_benefit_pct: number;
+  diversification_savings_usdt: number;
+}
+
+export interface PortfolioVarSnapshot {
+  symbols: string[];
+  weights: Record<string, number>;
+  portfolio_value_usdt: number;
+  horizon_days: number;
+  period: string;
+  lookback_bars: number;
+  observations: number;
+  portfolio_volatility_pct: number;
+  annualized_volatility_pct: number;
+  parametric: VarMethodMetrics;
+  historical: VarMethodMetrics;
+  diversification: PortfolioDiversificationSummary;
+  asset_volatilities_pct: Record<string, number>;
+  correlation_matrix: Record<string, Record<string, number>>;
+  computed_at: string;
+}
+
 export interface DashboardBundle {
   mode: DataSourceMode;
   apiBaseUrl: string;
@@ -191,5 +229,6 @@ export interface DashboardBundle {
   activeOcoOrders: ActiveOcoOrder[];
   ledgerRecords: LedgerOrderRecord[];
   riskStatus: RiskStatusPayload;
+  portfolioVar: PortfolioVarSnapshot;
   exchanges: ExchangeMatrixRow[];
 }

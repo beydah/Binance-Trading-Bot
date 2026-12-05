@@ -45,7 +45,7 @@ Launch the unified backend runtime or an individual subsystem via `python -m src
 | `all` | `python -m src.main --mode all` | FastAPI (`/api/v1/*`, `/metrics`, `/mcp`), optional Telegram Bot & Scheduler, optional WebSocket streams |
 | `api` | `python -m src.main --mode api` | FastAPI REST control plane + Prometheus `/metrics` + Streamable HTTP `/mcp` endpoint |
 | `bot` | `python -m src.main --mode bot` | Telegram Bot polling & hourly/daily scheduler |
-| `mcp` | `python -m src.main --mode mcp` | Official 16-tool MCP server over `stdio` |
+| `mcp` | `python -m src.main --mode mcp` | Official 17-tool MCP server over `stdio` |
 
 Verify health probes and telemetry endpoints when running `all` or `api`:
 
@@ -93,7 +93,7 @@ All configuration fields are validated by Pydantic `BaseSettings` in `src/config
 | `GEMINI_MODEL` | No | `gemini-3.8-flash` | Gemini model identifier for structured JSON analysis |
 | `API_HOST` | No | `0.0.0.0` | Bind host for FastAPI and `/mcp` |
 | `API_PORT` | No | `8000` | Listen port for FastAPI and `/mcp` |
-| `API_SECRET_KEY` | Recommended | `""` | Shared secret enforced via `X-API-Key` or `Bearer` across `/mcp`, `/metrics`, and all 25 `/api/v1/*` routes |
+| `API_SECRET_KEY` | Recommended | `""` | Shared secret enforced via `X-API-Key` or `Bearer` across `/mcp`, `/metrics`, and all 27 `/api/v1/*` routes |
 | `ENABLE_TELEGRAM_BOT` | No | `false` | Start Telegram bot daemon thread in `--mode all` |
 | `ENABLE_SCHEDULER` | No | `true` | Enable hourly watchlist and daily wallet jobs |
 | `DATABASE_URL` | No | `""` | SQLAlchemy DSN; blank defaults to SQLite WAL at `.data/trading_bot.db`. Supports `postgresql://...` / `postgres://...` |
@@ -113,11 +113,16 @@ All configuration fields are validated by Pydantic `BaseSettings` in `src/config
 
 ---
 
-## 4. Prometheus Scrape Job & OpenTelemetry Setup
+## 4. Prometheus Scrape Job, Grafana Dashboard & OpenTelemetry Setup
 
 When `METRICS_ENABLED=true`, FastAPI serves Prometheus metrics at `GET /metrics` (protected by `API_SECRET_KEY` when configured, accepting either `X-API-Key` or `Authorization: Bearer <token>`).
 
-Add the following scrape job to your `prometheus.yml`:
+### Prebuilt Prometheus & Grafana Assets (`deploy/`)
+
+- **Prometheus Scrape Config ([`deploy/prometheus/prometheus.yml`](/deploy/prometheus/prometheus.yml))**: Preconfigured `binance-trading-bot` scrape job targeting `binance-trading-bot:8000` on `/metrics` at a `15s` interval.
+- **Grafana Dashboard ([`deploy/grafana/binance-bot-dashboard.json`](/deploy/grafana/binance-bot-dashboard.json))**: Importable Grafana `10.0+` dashboard bound to `${DS_PROMETHEUS}` covering circuit breaker state, intraday drawdown, 95% portfolio VaR (`bot_portfolio_var_95_pct`), WebSocket active streams/reconnects, HTTP request throughput/latency, order executions, and Gemini AI metrics.
+
+For production HTTPS scraping behind TLS with `API_SECRET_KEY` enabled, use the following job configuration in `prometheus.yml`:
 
 ```yaml
 scrape_configs:
@@ -200,8 +205,8 @@ docker run --rm \
 
 [`.github/workflows/ci.yml`](/.github/workflows/ci.yml) runs three coordinated jobs on pushes to `main`, `v*` tags, and pull requests targeting `main`:
 
-1. **`test` (Test & Smoke Check)**: Installs Python 3.12 + `requirements.txt`, executes `pytest -v tests` (including `test_telemetry.py`, `test_security_audit.py`, and `test_docs_and_deploy.py`), and runs a `TestClient` smoke verification confirming `/health/live`, `/health/ready`, and `mcp_mounted=True`.
-2. **`web-build` (Build Next.js Web Dashboard)**: Sets up Node.js 22 in `web/`, installs dependencies with `npm ci`, and runs `npm run build`.
+1. **`test` (Test & Smoke Check)**: Installs Python 3.12 + `requirements.txt`, runs `pip-audit -r requirements.txt` to enforce zero known Python CVEs, executes `pytest -v tests` (including `test_telemetry.py`, `test_security_audit.py`, and `test_docs_and_deploy.py`), and runs a `TestClient` smoke verification confirming `/health/live`, `/health/ready`, and `mcp_mounted=True`.
+2. **`web-build` (Build Next.js Web Dashboard)**: Sets up Node.js 22 in `web/`, installs dependencies with `npm ci`, runs `npm audit --audit-level=moderate` to gate vulnerable Node packages, and runs `npm run build`.
 3. **`docker-ghcr` (Build & Push GHCR Image)**: Runs after `test` and `web-build` succeed; builds the multi-tag container image (`latest` on `main`, branch/PR/semver/SHA tags), pushes to `ghcr.io/beydah/binance-trading-bot` on non-PR events, and triggers `DOKPLOY_WEBHOOK_URL` (if configured as a repository secret) on pushes to `main`.
 
 ---

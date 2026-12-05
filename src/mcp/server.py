@@ -367,6 +367,28 @@ def reset_circuit_breaker(current_equity_usdt: float | None = None) -> dict[str,
 
 
 @mcp.tool()
+def calculate_portfolio_var(
+    symbols: list[str] | None = None,
+    weights: dict[str, float] | list[float] | None = None,
+    portfolio_value_usdt: float = 10000.0,
+    horizon_days: int = 1,
+    period: str = "1d",
+    lookback_bars: int = 180,
+    price_series_by_symbol: dict[str, list[float]] | None = None,
+) -> dict[str, Any]:
+    """Compute multi-asset Pearson correlation, parametric & historical VaR/CVaR, and diversification benefit."""
+    return RISK_MANAGER.calculate_portfolio_var(
+        symbols=symbols,
+        weights=weights,
+        portfolio_value_usdt=portfolio_value_usdt,
+        horizon_days=horizon_days,
+        period=period,
+        lookback_bars=lookback_bars,
+        price_series_by_symbol=price_series_by_symbol,
+    )
+
+
+@mcp.tool()
 def manage_websocket_streams(
     action: str = "status",
     symbols: list[str] | None = None,

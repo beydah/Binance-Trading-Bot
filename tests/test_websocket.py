@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import subprocess
 import sys
+import threading
 import time
-import types
+from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+from websockets.asyncio.server import serve
 
 from src.services import binance_service as BINANCE_SVC
 from src.services import websocket_service as WS
@@ -260,3 +266,138 @@ def test_get_ticker_price_prefers_fresh_websocket_cache_and_falls_back_to_rest()
         WS.STREAM_MANAGER.messages_received = 0
         WS.STREAM_MANAGER.last_kline_ts = None
         WS.STREAM_MANAGER.last_activity_ts = None
+
+
+def test_modern_binance_websocket_client_live_loopback():
+    """Verify ModernBinanceWebsocketClient connects, unwraps frames, and stops cleanly."""
+    server_ready = threading.Event()
+    stop_server_flag: dict[str, object] = {}
+    seen_paths: list[str] = []
+    received_klines: list[dict] = []
+    received_users: list[dict] = []
+    all_received = threading.Event()
+
+    kline_frame = {
+        "stream": "btcusdt@kline_1m",
+        "data": {
+            "e": "kline",
+            "E": 1700000000123,
+            "s": "BTCUSDT",
+            "k": {
+                "t": 1700000000000,
+                "T": 1700000059999,
+                "s": "BTCUSDT",
+                "i": "1m",
+                "o": "68000.00",
+                "c": "68123.45",
+                "h": "68200.00",
+                "l": "67950.00",
+                "v": "5.25",
+                "x": False,
+            },
+        },
+    }
+    exec_frame = {
+        "stream": "test-listen-key-123",
+        "data": {
+            "e": "executionReport",
+            "E": 1700000000456,
+            "s": "BTCUSDT",
+            "S": "BUY",
+            "X": "FILLED",
+            "i": 9001,
+            "q": "0.02",
+            "z": "0.02",
+            "L": "68120.00",
+            "n": "0.00002",
+            "N": "BTC",
+        },
+    }
+
+    async def _serve_loop() -> None:
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        stop_server_flag["loop"] = loop
+        stop_server_flag["event"] = stop_event
+
+        async def _handler(websocket) -> None:
+            seen_paths.append(websocket.request.path)
+            await websocket.send(json.dumps(kline_frame))
+            await websocket.send(json.dumps(exec_frame))
+            await stop_event.wait()
+
+        async with serve(_handler, "127.0.0.1", 0) as server:
+            stop_server_flag["port"] = server.sockets[0].getsockname()[1]
+            server_ready.set()
+            await stop_event.wait()
+
+    server_thread = threading.Thread(target=lambda: asyncio.run(_serve_loop()), daemon=True)
+    server_thread.start()
+    assert server_ready.wait(timeout=5.0), "Loopback WebSocket server failed to start"
+    port = stop_server_flag["port"]
+
+    def _on_kline(msg: dict) -> None:
+        received_klines.append(msg)
+        if received_klines and received_users:
+            all_received.set()
+
+    def _on_user(msg: dict) -> None:
+        received_users.append(msg)
+        if received_klines and received_users:
+            all_received.set()
+
+    client = WS.ModernBinanceWebsocketClient(
+        base_ws_url=f"ws://127.0.0.1:{port}",
+        listen_key_provider=lambda: "test-listen-key-123",
+        reconnect_delay=0.05,
+    )
+    try:
+        client.start()
+        kline_stream = client.start_kline_socket(_on_kline, symbol="BTCUSDT", interval="1m")
+        user_stream = client.start_user_socket(_on_user)
+
+        assert kline_stream == "btcusdt@kline_1m"
+        assert user_stream == "test-listen-key-123"
+        assert all_received.wait(timeout=5.0), "Timed out waiting for loopback WebSocket frames"
+
+        assert seen_paths == ["/stream?streams=btcusdt@kline_1m/test-listen-key-123"]
+        assert len(received_klines) == 1
+        assert received_klines[0]["e"] == "kline"
+        assert received_klines[0]["k"]["c"] == "68123.45"
+        assert "stream" not in received_klines[0]
+
+        assert len(received_users) == 1
+        assert received_users[0]["e"] == "executionReport"
+        assert received_users[0]["X"] == "FILLED"
+        assert received_users[0]["i"] == 9001
+        assert "stream" not in received_users[0]
+    finally:
+        client.stop()
+        srv_loop = stop_server_flag.get("loop")
+        srv_event = stop_server_flag.get("event")
+        if isinstance(srv_loop, asyncio.AbstractEventLoop) and isinstance(srv_event, asyncio.Event):
+            try:
+                srv_loop.call_soon_threadsafe(srv_event.set)
+            except RuntimeError:
+                pass
+        server_thread.join(timeout=5.0)
+
+
+def test_websocket_and_binance_imports_emit_zero_deprecation_warnings():
+    """Importing websocket_service and binance_service emits zero DeprecationWarnings."""
+    assert not hasattr(WS, "ThreadedWebsocketManager")
+    repo_root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-W",
+            "error::DeprecationWarning",
+            "-c",
+            "import src.services.websocket_service; import src.services.binance_service",
+        ],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"DeprecationWarning emitted on import:\n{proc.stderr}"

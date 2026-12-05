@@ -7,6 +7,7 @@ import type {
   GeminiSignalAssessment,
   GoldenFiveTimeframeRow,
   LedgerOrderRecord,
+  PortfolioVarSnapshot,
   RiskStatusPayload,
   WalkForwardCurvePoint,
   WalkForwardFold,
@@ -625,6 +626,61 @@ const INITIAL_EXCHANGES: ExchangeMatrixRow[] = [
   },
 ];
 
+const INITIAL_PORTFOLIO_VAR: PortfolioVarSnapshot = {
+  symbols: ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+  weights: {
+    BTCUSDT: 0.333333,
+    ETHUSDT: 0.333333,
+    SOLUSDT: 0.333334,
+  },
+  portfolio_value_usdt: 30842.5,
+  horizon_days: 1,
+  period: "1d",
+  lookback_bars: 180,
+  observations: 179,
+  portfolio_volatility_pct: 2.86,
+  annualized_volatility_pct: 54.64,
+  parametric: {
+    var_95_pct: 4.7043,
+    var_95_usdt: 1450.92,
+    cvar_95_pct: 5.8994,
+    cvar_95_usdt: 1819.52,
+    var_99_pct: 6.6534,
+    var_99_usdt: 2052.08,
+    cvar_99_pct: 7.6225,
+    cvar_99_usdt: 2350.97,
+  },
+  historical: {
+    var_95_pct: 4.92,
+    var_95_usdt: 1517.45,
+    cvar_95_pct: 6.24,
+    cvar_95_usdt: 1924.57,
+    var_99_pct: 7.15,
+    var_99_usdt: 2205.24,
+    cvar_99_pct: 8.31,
+    cvar_99_usdt: 2563.01,
+  },
+  diversification: {
+    standalone_var_95_pct: 5.3293,
+    standalone_var_95_usdt: 1643.69,
+    diversified_var_95_pct: 4.7043,
+    diversified_var_95_usdt: 1450.92,
+    diversification_benefit_pct: 11.7276,
+    diversification_savings_usdt: 192.77,
+  },
+  asset_volatilities_pct: {
+    BTCUSDT: 2.35,
+    ETHUSDT: 3.12,
+    SOLUSDT: 4.25,
+  },
+  correlation_matrix: {
+    BTCUSDT: { BTCUSDT: 1.0, ETHUSDT: 0.81, SOLUSDT: 0.72 },
+    ETHUSDT: { BTCUSDT: 0.81, ETHUSDT: 1.0, SOLUSDT: 0.78 },
+    SOLUSDT: { BTCUSDT: 0.72, ETHUSDT: 0.78, SOLUSDT: 1.0 },
+  },
+  computed_at: "2026-12-04T14:12:00Z",
+};
+
 export function createInitialDemoBundle(apiBaseUrl: string): DashboardBundle {
   return {
     mode: "demo",
@@ -663,6 +719,7 @@ export function createInitialDemoBundle(apiBaseUrl: string): DashboardBundle {
     activeOcoOrders: INITIAL_ACTIVE_OCO_ORDERS,
     ledgerRecords: INITIAL_LEDGER_RECORDS,
     riskStatus: INITIAL_RISK_STATUS,
+    portfolioVar: INITIAL_PORTFOLIO_VAR,
     exchanges: INITIAL_EXCHANGES,
   };
 }
@@ -764,6 +821,41 @@ export function simulateLiveTick(
       current_equity_usdt: nextEquity,
       realized_pnl_today_usdt: nextDailyPnl,
       drawdown_pct: nextDd,
+    },
+    portfolioVar: {
+      ...current.portfolioVar,
+      portfolio_value_usdt: nextEquity,
+      parametric: {
+        ...current.portfolioVar.parametric,
+        var_95_usdt: Number(((nextEquity * current.portfolioVar.parametric.var_95_pct) / 100).toFixed(2)),
+        cvar_95_usdt: Number(((nextEquity * current.portfolioVar.parametric.cvar_95_pct) / 100).toFixed(2)),
+        var_99_usdt: Number(((nextEquity * current.portfolioVar.parametric.var_99_pct) / 100).toFixed(2)),
+        cvar_99_usdt: Number(((nextEquity * current.portfolioVar.parametric.cvar_99_pct) / 100).toFixed(2)),
+      },
+      historical: {
+        ...current.portfolioVar.historical,
+        var_95_usdt: Number(((nextEquity * current.portfolioVar.historical.var_95_pct) / 100).toFixed(2)),
+        cvar_95_usdt: Number(((nextEquity * current.portfolioVar.historical.cvar_95_pct) / 100).toFixed(2)),
+        var_99_usdt: Number(((nextEquity * current.portfolioVar.historical.var_99_pct) / 100).toFixed(2)),
+        cvar_99_usdt: Number(((nextEquity * current.portfolioVar.historical.cvar_99_pct) / 100).toFixed(2)),
+      },
+      diversification: {
+        ...current.portfolioVar.diversification,
+        standalone_var_95_usdt: Number(
+          ((nextEquity * current.portfolioVar.diversification.standalone_var_95_pct) / 100).toFixed(2)
+        ),
+        diversified_var_95_usdt: Number(
+          ((nextEquity * current.portfolioVar.diversification.diversified_var_95_pct) / 100).toFixed(2)
+        ),
+        diversification_savings_usdt: Number(
+          (
+            (nextEquity *
+              (current.portfolioVar.diversification.standalone_var_95_pct -
+                current.portfolioVar.diversification.diversified_var_95_pct)) /
+            100
+          ).toFixed(2)
+        ),
+      },
     },
     exchanges: nextExchanges,
   };

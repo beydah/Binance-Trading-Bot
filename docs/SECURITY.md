@@ -16,7 +16,7 @@ Security patches are applied to the latest `main` release of **Binance Trading B
 The codebase enforces defense-in-depth protections verified offline by `tests/test_security_audit.py` and `tests/test_telemetry.py`:
 
 1. **Constant-Time Auth Boundary Across `/mcp`, `/metrics`, and `/api/v1/*`**:
-   - When `API_SECRET_KEY` is configured, `enforce_mcp_auth` ASGI middleware (`src/api/app.py`) guards `/mcp` and `/mcp/*`, while router-level `Depends(verify_api_key)` (`src/api/routes.py` & `src/api/app.py`) protects `/metrics` and **all 25 `/api/v1/*` endpoints**.
+   - When `API_SECRET_KEY` is configured, `enforce_mcp_auth` ASGI middleware (`src/api/app.py`) guards `/mcp` and `/mcp/*`, while router-level `Depends(verify_api_key)` (`src/api/routes.py` & `src/api/app.py`) protects `/metrics` and **all 27 `/api/v1/*` endpoints**.
    - Both `X-API-Key` and `Authorization: Bearer <token>` headers are validated using constant-time `secrets.compare_digest` comparison; missing or invalid credentials return HTTP `401 Unauthorized`.
    - Container probes (`/health/live`, `/health/ready`) remain unauthenticated for orchestrator liveness/readiness checks.
 2. **Strict Input Validation & Path-Traversal Defense**:
@@ -26,8 +26,11 @@ The codebase enforces defense-in-depth protections verified offline by `tests/te
    - `POST /api/v1/backtest/optimize` enforces a strict **64-combination** limit on custom `param_grid` sweeps and a **10-fold** cap on walk-forward slices, returning HTTP `422` to prevent CPU/memory exhaustion.
 4. **CORS Origin Allowlisting**:
    - `CORS_ALLOWED_ORIGINS` restricts cross-origin requests (default `http://localhost:3000,http://127.0.0.1:3000`). If `*` is explicitly configured, `allow_credentials` is automatically forced to `False`.
-5. **Dependabot Minimum Safe Dependency Floors**:
-   - `requirements.txt`, `pyproject.toml`, and `tests/test_telemetry.py` enforce patched dependency floors including:
+5. **CI Supply-Chain Vulnerability Gates & Dependabot Minimum Safe Floors**:
+   - [`.github/workflows/ci.yml`](/.github/workflows/ci.yml) enforces automated dependency vulnerability checks on every push and pull request:
+     - Python (`test` job): `pip-audit -r requirements.txt`
+     - Node.js (`web-build` job): `npm audit --audit-level=moderate`
+   - [`pyproject.toml`](/pyproject.toml) enforces zero-warning async test execution (`asyncio_default_fixture_loop_scope = "function"`) alongside patched dependency floors in `requirements.txt`, `pyproject.toml`, and `tests/test_telemetry.py`:
      - `requests>=2.33.0`
      - `python-dotenv>=1.2.2`
      - `mcp>=2.3.0`

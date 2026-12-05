@@ -90,6 +90,12 @@ bot_circuit_breaker_tripped = Gauge(
     registry=TELEMETRY_REGISTRY,
 )
 
+PORTFOLIO_VAR_95_PCT = Gauge(
+    "bot_portfolio_var_95_pct",
+    "Latest 1-day 95% parametric portfolio Value at Risk percentage",
+    registry=TELEMETRY_REGISTRY,
+)
+
 bot_gemini_requests_total = Counter(
     "bot_gemini_requests_total",
     "Total Gemini AI requests by model and outcome.",
@@ -359,6 +365,13 @@ def update_risk_gauges(daily_drawdown_pct: float, circuit_breaker_tripped: bool 
     bot_circuit_breaker_tripped.set(1.0 if bool(circuit_breaker_tripped) else 0.0)
 
 
+def update_portfolio_var_gauge(var_95_pct: float) -> None:
+    """Update the latest 1-day 95% parametric portfolio VaR percentage gauge."""
+    if not _metrics_enabled:
+        return
+    PORTFOLIO_VAR_95_PCT.set(float(var_95_pct))
+
+
 def record_gemini_call(
     model: str,
     outcome: str,
@@ -439,6 +452,7 @@ def get_telemetry_snapshot() -> dict[str, Any]:
         "service_name": _service_name,
         "otlp_configured": bool(_otlp_endpoint),
         "otlp_active": _otlp_active,
+        "portfolio_var_95_pct": float(PORTFOLIO_VAR_95_PCT._value.get()),
         "metrics": metrics_summary,
         "recent_spans": spans,
         "span_count": len(spans),

@@ -387,6 +387,29 @@ class RiskResetRequest(BaseModel):
     current_equity_usdt: float | None = Field(default=None, ge=0)
 
 
+class PortfolioVarRequest(BaseModel):
+    """Request payload for multi-asset portfolio VaR, CVaR, and correlation calculation."""
+
+    symbols: list[str] = Field(
+        default_factory=lambda: ["BTCUSDT", "ETHUSDT", "SOLUSDT"],
+        min_length=1,
+        max_length=12,
+        description="List of spot symbols to evaluate (up to 12)",
+    )
+    weights: dict[str, float] | list[float] | None = Field(
+        default=None,
+        description="Optional positive weights (dict by symbol or ordered list); defaults to equal weights",
+    )
+    portfolio_value_usdt: float = Field(default=10000.0, gt=0)
+    horizon_days: int = Field(default=1, ge=1, le=365)
+    period: str = Field(default="1d", min_length=1)
+    lookback_bars: int = Field(default=180, ge=3, le=1000)
+    price_series_by_symbol: dict[str, list[float]] | None = Field(
+        default=None,
+        description="Optional custom historical close price series keyed by symbol",
+    )
+
+
 class StreamStartRequest(BaseModel):
     """Optional request payload for starting Binance WebSocket streams."""
 
@@ -729,6 +752,82 @@ def reset_risk_circuit_breaker(
     """Reset a triggered daily drawdown circuit breaker back to ACTIVE."""
     equity = payload.current_equity_usdt if payload is not None else None
     return RISK_MANAGER.reset_circuit_breaker(current_equity_usdt=equity)
+
+
+@api_router.get("/risk/var")
+def get_portfolio_var(
+    symbols: list[str] | None = Query(
+        default=None,
+        description="Symbols as repeated query params or comma-separated tickers",
+    ),
+    portfolio_value_usdt: float = Query(default=10000.0, gt=0),
+    horizon_days: int = Query(default=1, ge=1, le=365),
+    period: str = Query(default="1d", min_length=1),
+    lookback_bars: int = Query(default=180, ge=3, le=1000),
+) -> dict[str, Any]:
+    """Compute multi-asset Pearson correlation and parametric/historical VaR & CVaR."""
+    clean_period = validate_timeframe(period)
+    if symbols is None:
+        clean_symbols = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+    else:
+        raw_items: list[str] = []
+        for entry in symbols:
+            for part in entry.split(","):
+                if part.strip():
+                    raw_items.append(part)
+        if not raw_items:
+            raise HTTPException(status_code=422, detail="At least one symbol is required.")
+        if len(raw_items) > 12:
+            raise HTTPException(status_code=422, detail="Maximum 12 symbols are allowed.")
+        clean_symbols = [validate_symbol(item) for item in raw_items]
+
+    try:
+        return RISK_MANAGER.calculate_portfolio_var(
+            symbols=clean_symbols,
+            portfolio_value_usdt=portfolio_value_usdt,
+            horizon_days=horizon_days,
+            period=clean_period,
+            lookback_bars=lookback_bars,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@api_router.post("/risk/var")
+def calculate_portfolio_var_route(payload: PortfolioVarRequest) -> dict[str, Any]:
+    """Compute multi-asset portfolio VaR/CVaR and correlation matrix from custom or market data."""
+    if len(payload.symbols) > 12:
+        raise HTTPException(status_code=422, detail="Maximum 12 symbols are allowed.")
+    clean_symbols = [validate_symbol(sym) for sym in payload.symbols]
+    clean_period = validate_timeframe(payload.period)
+
+    clean_series = (
+        {validate_symbol(sym): series for sym, series in payload.price_series_by_symbol.items()}
+        if payload.price_series_by_symbol is not None
+        else None
+    )
+    clean_weights: dict[str, float] | list[float] | None = (
+        {validate_symbol(sym): weight for sym, weight in payload.weights.items()}
+        if isinstance(payload.weights, dict)
+        else payload.weights
+    )
+
+    try:
+        return RISK_MANAGER.calculate_portfolio_var(
+            symbols=clean_symbols,
+            weights=clean_weights,
+            portfolio_value_usdt=payload.portfolio_value_usdt,
+            horizon_days=payload.horizon_days,
+            period=clean_period,
+            lookback_bars=payload.lookback_bars,
+            price_series_by_symbol=clean_series,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
 
 @api_router.get("/streams/status")

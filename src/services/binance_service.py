@@ -1,9 +1,13 @@
 """Binance API client wrapper with testnet support and bounded retries."""
 
 import time
+import warnings
 from typing import Any, Callable, TypeVar
 
-from binance.client import Client
+with warnings.catch_warnings():
+    warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"binance\.ws.*")
+    warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"websockets\.legacy.*")
+    from binance.client import Client
 
 from src.config import settings
 from src.constants import CANDLE_LIMIT, CANDLE_PERIODS
@@ -314,3 +318,73 @@ def F_Get_Account(max_retries: int = 3, retry_delay: float = 0.5) -> dict:
 def F_Get_Balances() -> list:
     """Return all asset balance entries from the Binance account."""
     return F_Get_Account()["balances"]
+
+
+def _resolve_listen_key_client(
+    api_key: str | None = None,
+    api_secret: str | None = None,
+    testnet: bool | None = None,
+) -> Client:
+    """Return the active Binance client, or construct one from explicit credentials."""
+    existing = F_Get_Binance()
+    if existing is not None and not api_key and not api_secret:
+        return existing
+    if api_key and api_secret:
+        use_testnet = BINANCE_TESTNET if testnet is None else bool(testnet)
+        if (
+            existing is not None
+            and api_key == BINANCE_KEY
+            and api_secret == BINANCE_SECRET
+            and use_testnet == BINANCE_TESTNET
+        ):
+            return existing
+        return Client(api_key, api_secret, testnet=use_testnet, ping=False)
+    return _require_client()
+
+
+def create_spot_listen_key(
+    api_key: str | None = None,
+    api_secret: str | None = None,
+    testnet: bool | None = None,
+    max_retries: int = 3,
+    retry_delay: float = 0.5,
+) -> str:
+    """Create or retrieve a Binance Spot user-data stream listen key."""
+    client = _resolve_listen_key_client(
+        api_key=api_key,
+        api_secret=api_secret,
+        testnet=testnet,
+    )
+    listen_key = _with_retry(
+        "CREATE_SPOT_LISTEN_KEY",
+        lambda: client.stream_get_listen_key(),
+        max_retries=max_retries,
+        retry_delay=retry_delay,
+    )
+    return str(listen_key)
+
+
+def keepalive_spot_listen_key(
+    listen_key: str,
+    api_key: str | None = None,
+    api_secret: str | None = None,
+    testnet: bool | None = None,
+    max_retries: int = 3,
+    retry_delay: float = 0.5,
+) -> dict[str, Any]:
+    """Send a keepalive ping for an active Binance Spot user-data listen key."""
+    cleaned = (listen_key or "").strip()
+    if not cleaned:
+        raise ValueError("listen_key must be a non-empty string")
+    client = _resolve_listen_key_client(
+        api_key=api_key,
+        api_secret=api_secret,
+        testnet=testnet,
+    )
+    result = _with_retry(
+        "KEEPALIVE_SPOT_LISTEN_KEY",
+        lambda: client.stream_keepalive(listenKey=cleaned),
+        max_retries=max_retries,
+        retry_delay=retry_delay,
+    )
+    return result if isinstance(result, dict) else {}
