@@ -1,6 +1,7 @@
 """Official Model Context Protocol (MCP) server for Binance Trading Bot."""
 
 import argparse
+import inspect
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
@@ -13,7 +14,74 @@ from src.services import binance_service, market_data_service, trading_service, 
 from src.trading import strategy
 from src.trading.risk_manager import RISK_MANAGER
 
+try:
+    from src.trading import optimizer
+except ImportError:  # pragma: no cover - optional when optimizer module is unavailable
+    optimizer = None  # type: ignore[assignment]
+
+try:
+    from src.services import exchange_adapter
+except ImportError:  # pragma: no cover - optional when exchange adapter module is unavailable
+    exchange_adapter = None  # type: ignore[assignment]
+
 mcp = MCPServer("Binance Trading Bot")
+
+
+def _get_optimizer_module() -> Any:
+    """Return the `src.trading.optimizer` module or raise RuntimeError if unavailable."""
+    if optimizer is not None:
+        return optimizer
+    try:
+        from src.trading import optimizer as imported_optimizer
+
+        return imported_optimizer
+    except ImportError as exc:
+        raise RuntimeError("Walk-forward optimizer module is not available.") from exc
+
+
+def _get_exchange_adapter_module() -> Any:
+    """Return the `src.services.exchange_adapter` module or raise RuntimeError if unavailable."""
+    if exchange_adapter is not None:
+        return exchange_adapter
+    try:
+        from src.services import exchange_adapter as imported_adapter
+
+        return imported_adapter
+    except ImportError as exc:
+        raise RuntimeError("Exchange adapter module is not available.") from exc
+
+
+def _call_walk_forward_optimization(
+    opt_mod: Any,
+    *,
+    symbol: str,
+    period: str,
+    in_sample_bars: int,
+    out_of_sample_bars: int,
+    initial_capital: float,
+) -> dict[str, Any]:
+    """Invoke `run_walk_forward_optimization` supporting `symbol` or `coin` first arg."""
+    fn = opt_mod.run_walk_forward_optimization
+    kwargs: dict[str, Any] = {
+        "period": period,
+        "in_sample_bars": in_sample_bars,
+        "out_of_sample_bars": out_of_sample_bars,
+        "initial_capital": initial_capital,
+    }
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if "symbol" in params or has_var_kw or not params:
+        kwargs = {"symbol": symbol, **kwargs}
+    elif "coin" in params:
+        kwargs = {"coin": symbol, **kwargs}
+    else:
+        kwargs = {"symbol": symbol, **kwargs}
+
+    return fn(**kwargs)
 
 
 def _normalize_coin(symbol: str) -> str:
@@ -317,6 +385,62 @@ def manage_websocket_streams(
         "success": False,
         "error": f"Unsupported action: {action}. Expected 'status', 'start', or 'stop'.",
     }
+
+
+@mcp.tool()
+def optimize_strategy_parameters(
+    symbol: str,
+    period: str = "4h",
+    in_sample_bars: int = 160,
+    out_of_sample_bars: int = 60,
+    initial_capital: float = 1000.0,
+) -> dict[str, Any]:
+    """Run walk-forward Golden Five parameter optimization across historical candles."""
+    opt_mod = _get_optimizer_module()
+    return _call_walk_forward_optimization(
+        opt_mod,
+        symbol=symbol,
+        period=period,
+        in_sample_bars=in_sample_bars,
+        out_of_sample_bars=out_of_sample_bars,
+        initial_capital=initial_capital,
+    )
+
+
+@mcp.tool()
+def list_supported_exchanges(
+    exchange_id: str | None = None,
+    symbol: str | None = None,
+) -> dict[str, Any]:
+    """List supported CCXT/native exchanges or fetch a normalized ticker for an exchange and symbol."""
+    adapter_mod = _get_exchange_adapter_module()
+    if exchange_id is not None and exchange_id.strip():
+        normalized_exchange = exchange_id.strip().lower()
+        adapter = adapter_mod.get_exchange_adapter(normalized_exchange)
+        if symbol is not None and symbol.strip():
+            ticker = adapter.fetch_ticker(symbol.strip())
+            if isinstance(ticker, dict):
+                return {"exchange_id": normalized_exchange, **ticker}
+            return {
+                "exchange_id": normalized_exchange,
+                "symbol": symbol.strip(),
+                "ticker": ticker,
+            }
+        return {
+            "exchange_id": normalized_exchange,
+            "adapter": type(adapter).__name__,
+            "available": True,
+        }
+
+    exchanges = adapter_mod.list_supported_exchanges()
+    if isinstance(exchanges, dict):
+        result = dict(exchanges)
+    else:
+        items = list(exchanges)
+        result = {"exchanges": items, "count": len(items)}
+    if symbol is not None and symbol.strip():
+        result["symbol"] = symbol.strip()
+    return result
 
 
 def main(argv: list[str] | None = None) -> None:

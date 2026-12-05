@@ -1,0 +1,461 @@
+<div align="center">
+
+<img src="https://raw.githubusercontent.com/beydah/asset/main/banner/binance-trading-bot-upper.png" alt="Binance Trading Bot Banner" width="100%">
+
+# Binance Trading Bot
+
+**An AI-augmented, pure Pandas/NumPy algorithmic spot trading engine and interactive Next.js 16 Quant Desk featuring Walk-Forward Parameter Optimization, CCXT 5-exchange routing, real-time WebSocket streams, SQLAlchemy 2.0 PnL ledger, Spot OCO + trailing-delta protection, daily drawdown circuit breaker, 24-route FastAPI control plane, official 15-tool MCP server, Telegram ChatOps, and GHCR/Dokploy-ready deployment.**
+
+[![CI & GHCR](https://github.com/beydah/Binance-Trading-Bot/actions/workflows/ci.yml/badge.svg)](https://github.com/beydah/Binance-Trading-Bot/actions/workflows/ci.yml)
+[![GHCR](https://img.shields.io/badge/GHCR-ghcr.io%2Fbeydah%2Fbinance--trading--bot-2496ED?logo=docker&logoColor=white)](https://github.com/beydah/Binance-Trading-Bot/pkgs/container/binance-trading-bot)
+[![Next.js Dashboard](https://img.shields.io/badge/Next.js-16%20Quant%20Desk-000000?logo=nextdotjs&logoColor=white)](#visual-dashboard-tour)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/downloads/)
+[![Gemini 3.8 Flash](https://img.shields.io/badge/Gemini-3.8%20Flash-4285F4?logo=google&logoColor=white)](#gemini-38-flash-structured-output)
+[![MCP Server](https://img.shields.io/badge/MCP-15%20Tools%20(stdio%20%26%20HTTP)-6E56CF)](#15-mcp-tools)
+[![CCXT Exchanges](https://img.shields.io/badge/CCXT-5%20Exchanges-10B981)](#walk-forward-optimization--ccxt-multi-exchange)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](/LICENSE)
+
+[Visual Tour](#visual-dashboard-tour) · [60-Second Keyless Tour](#60-second-keyless-showcase-tour) · [Architecture](ARCHITECTURE.md) · [Deployment](DEPLOYMENT.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+</div>
+
+<img src="/assets/showcase/dashboard-showcase.gif" alt="Binance Trading Bot Interactive Next.js Dashboard Showcase" width="100%">
+
+---
+
+## Table of Contents
+
+- [Visual Dashboard Tour](#visual-dashboard-tour)
+- [About](#about)
+- [60-Second Keyless Showcase Tour](#60-second-keyless-showcase-tour)
+- [Key Features](#key-features)
+- [Architecture](#architecture)
+- [Walk-Forward Optimization & CCXT Multi-Exchange](#walk-forward-optimization--ccxt-multi-exchange)
+- [Gemini 3.8 Flash Structured Output](#gemini-38-flash-structured-output)
+- [REST API & MCP Reference](#rest-api--mcp-reference)
+  - [Health & MCP Endpoints](#health--mcp-endpoints)
+  - [REST Control Plane (`/api/v1`)](#rest-control-plane-apiv1)
+  - [15 MCP Tools](#15-mcp-tools)
+- [Project Structure](#project-structure)
+- [Documentation](#documentation)
+- [Roadmap](#roadmap)
+- [Contributing](#contributing)
+- [Security](#security)
+- [License](#license)
+- [Financial Risk Disclaimer](#financial-risk-disclaimer)
+
+---
+
+## Visual Dashboard Tour
+
+The **Quant Desk** frontend (`web/`) pairs Next.js 16, React 19, Tailwind CSS v4, Radix UI, and Recharts with live FastAPI polling and an automatic zero-key demo telemetry mode.
+
+| Overview & Live Telemetry | Walk-Forward Parameter Optimizer |
+| :---: | :---: |
+| ![Overview Telemetry](/assets/showcase/01-overview-telemetry.png) | ![Walk-Forward Optimizer](/assets/showcase/02-walk-forward-optimizer.png) |
+| **Golden-Five multi-timeframe signals, Gemini 3.8 Flash risk card, & live equity curve** | **Rolling In-Sample grid search, blind Out-of-Sample equity folds, & stability score** |
+
+| PnL Ledger & Spot OCO Orders | Risk Guard & CCXT Multi-Exchange Matrix |
+| :---: | :---: |
+| ![PnL Ledger & OCO](/assets/showcase/03-pnl-ledger-oco.png) | ![Risk Guard & CCXT Exchanges](/assets/showcase/04-risk-ccxt-exchanges.png) |
+| **SQLAlchemy 2.0 realized PnL, open positions, & trailing-delta OCO order blotter** | **Daily max drawdown circuit breaker & unified 5-exchange CCXT market matrix** |
+
+---
+
+## About
+
+Algorithmic crypto systems frequently suffer from fragile native C-extension builds (such as TA-Lib) that break container deployments, curve-fitted backtests with look-ahead bias, opaque black-box signals without risk guardrails, flat-file trade logs with no realized PnL audit trail, and no standardized interface for AI assistants.
+
+**Binance Trading Bot** solves these in one modular Python + Next.js codebase. It combines a deterministic **Golden-Five** technical indicator engine and vectorized DCA backtester built on pure Pandas and NumPy with a rolling **Walk-Forward Parameter Optimizer**, a **CCXT 5-Exchange Spot Adapter** (`binance`, `bybit`, `okx`, `kraken`, `coinbase`), **Gemini 3.8 Flash** structured JSON risk analysis, **Binance WebSocket** live kline/user-data streams, a **SQLAlchemy 2.0** PnL ledger (`SQLite WAL` or `PostgreSQL`), **Spot OCO + Trailing Delta (BIPS)** order protection, a **Daily Max Drawdown Circuit Breaker**, a 24-route **FastAPI** `/api/v1` control plane, an official 15-tool **Model Context Protocol (MCP)** server, an interactive **Next.js 16 Quant Desk** UI, **Telegram** ChatOps, and **GitHub Actions CI + GHCR** images ready for **Dokploy**.
+
+---
+
+## 60-Second Keyless Showcase Tour
+
+Try the entire engine and interactive Quant Desk UI immediately after `git clone` **without Binance, Telegram, or Gemini API keys**:
+
+```bash
+git clone https://github.com/beydah/Binance-Trading-Bot.git
+cd Binance-Trading-Bot
+python -m venv .venv
+# Linux/macOS: source .venv/bin/activate | Windows: .\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+**1. Run the offline test suite (unit, API, MCP, optimizer, CCXT, WebSocket, ledger, and static contracts):**
+
+```bash
+pytest -v tests
+```
+
+**2. Run a vectorized Golden-Five DCA backtest or Walk-Forward Optimization in one command:**
+
+```bash
+python -B -c "import numpy as np, pandas as pd; from src.trading.strategy import run_backtest; rng = np.random.default_rng(42); df = pd.DataFrame({'Close Price': 100 * np.exp(np.cumsum(rng.normal(0.0005, 0.015, 400)))}); print(run_backtest('BTC', period='4h', initial_capital=1000.0, monthly_addition=100.0, candles_df=df))"
+
+python -B -c "from src.trading.optimizer import run_walk_forward_optimization; res = run_walk_forward_optimization('BTC', period='4h'); print({k: res[k] for k in ('symbol', 'data_source', 'folds_count', 'oos_roi_pct', 'oos_sharpe_ratio', 'parameter_stability_score', 'recommended_params')})"
+```
+
+**3. Boot the FastAPI control plane (`/docs` Swagger UI, `/health/ready`, and `/mcp` Streamable HTTP):**
+
+```bash
+python -m src.main --mode api
+# Open http://localhost:8000/docs in your browser or check readiness:
+# curl -fsS http://localhost:8000/health/ready
+```
+
+**4. Launch the interactive Next.js 16 Quant Desk dashboard (with automatic keyless demo mode):**
+
+```bash
+cd web
+npm install
+npm run dev
+# Open http://localhost:3000 in your browser
+```
+
+**5. Test the SQLAlchemy 2.0 SQLite WAL PnL ledger in an isolated temporary database:**
+
+```bash
+python -B -c "import tempfile; from src.data.ledger import record_order_execution, get_pnl_summary; db=f'sqlite:///{tempfile.mkdtemp()}/demo.db'; record_order_execution('BTCUSDT','BUY',0.1,60000,db_url=db); record_order_execution('BTCUSDT','SELL',0.1,62400,fee_usdt=6.0,db_url=db); print(get_pnl_summary(days=30, db_url=db))"
+```
+
+---
+
+## Key Features
+
+- **Pure Pandas / NumPy Golden-Five Engine & Vectorized Backtester** — Zero C-compiler dependencies. Evaluates `EMA`, `SMA`, `Golden Cross`, `RSI`, and `StochRSI` across multi-timeframe candles (`15m`, `30m`, `1h`, `2h`, `4h`) and includes a vectorized DCA backtest engine computing ROI, win rate, max drawdown, and annualized Sharpe ratio.
+- **Walk-Forward Parameter Optimizer (`src/trading/optimizer.py`)** — Performs rolling In-Sample grid searches (`fast_ma`, `slow_ma`, `rsi_buy`, `rsi_sell`) and evaluates on blind Out-of-Sample folds using strictly lagged `signal.shift(1)` execution to eliminate look-ahead bias, reporting `parameter_stability_score` and `recommended_params`.
+- **CCXT 5-Exchange Spot Adapter (`src/services/exchange_adapter.py`)** — Unified adapter for `binance`, `bybit`, `okx`, `kraken`, and `coinbase` providing normalized ticker quotes, OHLCV candles, precision/market limits, balances, sandbox toggle (`EXCHANGE_SANDBOX`), and spot order execution.
+- **Next.js 16 Quant Desk Dashboard (`web/`)** — Four interactive views (`Overview`, `Walk-Forward Optimizer`, `PnL & OCO Ledger`, `Risk & CCXT Matrix`) built with React 19, Tailwind CSS v4, Radix UI, Recharts, and `@number-flow/react`, automatically falling back to deterministic demo telemetry when no backend keys are present.
+- **Real-Time WebSocket Streams** — `RealtimeStreamManager` (`src/services/websocket_service.py`) maintains low-latency kline price caches in keyless `public` mode and listens to `executionReport` / `outboundAccountPosition` events in `authenticated` mode with configurable stale-timeout watchdog reconnection (`WS_STALE_TIMEOUT_SECONDS`).
+- **SQLAlchemy 2.0 SQLite WAL / PostgreSQL PnL Ledger** — Dual-backed persistence (`src/data/database.py`, `src/data/ledger.py`) defaults to SQLite with WAL mode (`PRAGMA journal_mode=WAL`) at `.data/trading_bot.db` and switches seamlessly to PostgreSQL via `DATABASE_URL`, tracking `orders`, `positions`, `realized_pnl`, and `daily_equity`.
+- **Binance Spot OCO + Trailing Delta (BIPS) & Order Alignment** — Enforces exchange `LOT_SIZE`, `PRICE_FILTER` tick-size rounding, and `NOTIONAL` limits while supporting `STOP_LOSS_LIMIT` trailing protection and OCO take-profit + trailing-delta stop-loss orders (`DEFAULT_TRAILING_DELTA_BIPS`, `DEFAULT_TAKE_PROFIT_PCT`).
+- **Daily Max Drawdown Circuit Breaker** — Pre-trade risk guardrails (`MAX_DAILY_DRAWDOWN_PCT`, `MAX_SINGLE_POSITION_PCT`, `MAX_OPEN_POSITIONS`) pause automated buying if daily equity drawdown breaches the configured limit, with status inspection and explicit operator reset via REST or MCP.
+- **Gemini 3.8 Flash Structured JSON Analysis** — Transforms quantitative indicator snapshots into schema-validated JSON containing directional bias, confidence score, market regime, risk warnings, and optional gated execution.
+- **FastAPI `/api/v1` Control Plane & Official 15-Tool MCP Server** — 24 REST routes secured via `X-API-Key` header authentication, `/health/live` & `/health/ready` probes, and 15 MCP tools exposed over both local `stdio` and remote Streamable HTTP (`/mcp`).
+- **Telegram ChatOps & GitHub Actions CI + GHCR / Dokploy** — Authorized `TELEGRAM_USER_ID` command handler with hourly/daily scheduler, automated `pytest` + Next.js build CI publishing multi-tag images to `ghcr.io/beydah/binance-trading-bot`, and zero-downtime Dokploy Compose deployment.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Clients["External Clients, UI & Agents"]
+        Web["Next.js 16 Quant Desk<br/>(web/, port 3000)"]
+        TG["Telegram User<br/>(TELEGRAM_USER_ID)"]
+        HTTP["REST Client<br/>(X-API-Key)"]
+        MCPClient["Claude Desktop / Cursor<br/>(MCP Client)"]
+    end
+
+    subgraph Control["Control & Transport Layer"]
+        Bot["Telegram Bot & Scheduler<br/>(src/bot/)"]
+        API["FastAPI Control Plane<br/>(/api/v1 24 routes, /health/*)"]
+        MCP["Official 15-Tool MCP Server<br/>(/mcp Streamable HTTP & stdio)"]
+    end
+
+    subgraph Engine["Strategy, Optimization & Intelligence"]
+        GF["Golden-Five & Backtest Engine<br/>(Pure Pandas / NumPy)"]
+        WFO["Walk-Forward Optimizer<br/>(In-Sample / Blind OOS)"]
+        AI["Gemini 3.8 Flash<br/>(Structured JSON Analysis)"]
+        Risk["Risk Guard & Circuit Breaker<br/>(MAX_DAILY_DRAWDOWN_PCT)"]
+        Strat["Trading Strategy, SL & OCO<br/>(Trailing Delta BIPS)"]
+    end
+
+    subgraph Infra["Exchanges, Streams & Persistence"]
+        Binance["Binance Spot REST API<br/>(src/services/)"]
+        CCXT["CCXT 5-Exchange Adapter<br/>(Binance, Bybit, OKX, Kraken, Coinbase)"]
+        WS["Binance WebSocket Streams<br/>(Kline & User Data Watchdog)"]
+        Ledger["SQLAlchemy 2.0 PnL Ledger<br/>(SQLite WAL / PostgreSQL)"]
+        Storage["CSV & Watchlist Store<br/>(.data/ & logs/)"]
+    end
+
+    Web --> API
+    TG --> Bot
+    HTTP --> API
+    MCPClient --> MCP
+
+    Bot --> Strat
+    API --> Strat
+    API --> WFO
+    API --> AI
+    API --> Risk
+    API --> WS
+    API --> Ledger
+    API --> CCXT
+    MCP --> Strat
+    MCP --> WFO
+    MCP --> AI
+    MCP --> Risk
+    MCP --> WS
+    MCP --> Ledger
+    MCP --> CCXT
+
+    Strat --> GF
+    Strat --> Risk
+    WFO --> GF
+    GF --> AI
+    Strat --> Binance
+    WS --> Binance
+    WS --> Ledger
+    Strat --> Ledger
+    Strat --> Storage
+    Risk --> Ledger
+```
+
+Deep-dive technical specifications live in [Architecture & Engine Reference](ARCHITECTURE.md).
+
+---
+
+## Walk-Forward Optimization & CCXT Multi-Exchange
+
+- **Rolling Walk-Forward Optimizer (`POST /api/v1/backtest/optimize` · MCP `optimize_strategy_parameters`)**:
+  - Sweeps `DEFAULT_PARAM_GRID` (`fast_ma`, `slow_ma`, `rsi_buy`, `rsi_sell`) across rolling In-Sample windows and evaluates strictly on unseen Out-of-Sample slices (`eval_start=oos_offset`, `signal.shift(1)`).
+  - Computes per-fold Sharpe/ROI/drawdown, stitched OOS equity curve, `parameter_stability_score` (`0.0` to `1.0`), and `recommended_params`.
+  - Automatically falls back to deterministic synthetic OHLCV candles (`generate_synthetic_candles`) when exchange keys are omitted, making keyless backtesting and CI verification reproducible.
+- **CCXT 5-Exchange Spot Adapter (`GET /api/v1/exchanges`, `GET /api/v1/exchanges/{exchange_id}/ticker/{symbol}` · MCP `list_supported_exchanges`)**:
+  - Supports **Binance** (`USDT`), **Bybit** (`USDT`), **OKX** (`USDT`, requires `EXCHANGE_PASSPHRASE`), **Kraken** (`USD`), and **Coinbase** (`USD`).
+  - Exposes unified `fetch_ticker`, `fetch_ohlcv`, `get_market_limits`, `fetch_balance`, and `create_order` primitives configured via `EXCHANGE_PROVIDER`, `EXCHANGE_API_KEY`, `EXCHANGE_API_SECRET`, `EXCHANGE_PASSPHRASE`, and `EXCHANGE_SANDBOX`.
+
+---
+
+## Gemini 3.8 Flash Structured Output
+
+When AI analysis is enabled, the Golden-Five indicator snapshot is passed to **Gemini 3.8 Flash** (`gemini-3.8-flash`) with a strict JSON response schema so REST callers (`POST /api/v1/ai/signal`) and MCP clients (`interpret_signal_with_gemini`) receive deterministic fields:
+
+```json
+{
+  "analysis": {
+    "symbol": "BTCUSDT",
+    "interval": "4h",
+    "signal": "BUY",
+    "signal_score": 4
+  },
+  "ai_signal": {
+    "symbol": "BTCUSDT",
+    "interval": "4h",
+    "action": "BUY",
+    "confidence": 0.82,
+    "risk_level": "MEDIUM",
+    "suggested_position_pct": 15.0,
+    "stop_loss_price": 63700.0,
+    "take_profit_price": 67600.0,
+    "rationale": "4/5 Golden-Five bullish alignment with short-term RSI/StochRSI exhaustion inside a positive SMA regime.",
+    "key_factors": ["4/5 bullish score", "Oversold RSI pullback"],
+    "risk_warnings": ["Confirm 15m momentum before entry", "Enforce 200-bip trailing delta protection"]
+  },
+  "execution": {
+    "executed": false,
+    "reason": "Dry-run mode (execute=False)"
+  }
+}
+```
+
+> **Note:** Gemini provides structured analytical context and risk commentary; live order execution remains gated by `execute=True`, deterministic exchange filters (`LOT_SIZE`, `PRICE_FILTER`), and the daily drawdown circuit breaker.
+
+---
+
+## REST API & MCP Reference
+
+When `API_SECRET_KEY` is configured in `.env`, protected `/api/v1/*` routes and remote `/mcp` requests require the `X-API-Key` header. Health probes (`/health/live`, `/health/ready`) remain unauthenticated for container orchestrator checks. Full request/response schemas and `curl` examples live in [Architecture & Engine Reference](ARCHITECTURE.md).
+
+### Health & MCP Endpoints
+
+| Method | Endpoint | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health/live` | None | Liveness probe confirming the ASGI event loop is responsive |
+| `GET` | `/health/ready` | None | Readiness probe verifying `DATA_DIR` writability and MCP mount state |
+| `POST` | `/mcp` | `X-API-Key` (when set) | Official MCP Streamable HTTP endpoint |
+
+### REST Control Plane (`/api/v1`)
+
+| Method | Endpoint | Auth | Description |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/v1/status` | Open | Bot runtime status, credential readiness, and MCP mount flag |
+| `POST` | `/api/v1/bot/start` | `X-API-Key` | Start the background automated trading loop |
+| `POST` | `/api/v1/bot/stop` | `X-API-Key` | Gracefully stop the background automated trading loop |
+| `GET` | `/api/v1/market/{symbol}/analysis` | Open | Compute Golden-Five technical indicators for `{symbol}` |
+| `POST` | `/api/v1/ai/signal` | `X-API-Key` | Run Gemini 3.8 Flash structured risk signal (with optional `execute`) |
+| `POST` | `/api/v1/backtest` | Open | Run vectorized Golden-Five DCA strategy backtest |
+| `POST` | `/api/v1/backtest/optimize` | Open | Run rolling Walk-Forward Golden-Five parameter optimization |
+| `GET` | `/api/v1/wallet` | Open | Sync Binance Spot balances and USDT valuations |
+| `GET` | `/api/v1/coinlist` | `X-API-Key` | List tracked watchlist symbols in `coinlist.txt` |
+| `PUT` | `/api/v1/coinlist` | `X-API-Key` | Replace tracked watchlist symbols in `coinlist.txt` |
+| `POST` | `/api/v1/orders/market` | `X-API-Key` | Place an exchange-aligned Spot `BUY` or `SELL` market order |
+| `POST` | `/api/v1/orders/stop-loss` | `X-API-Key` | Place a trailing `STOP_LOSS_LIMIT` sell order |
+| `DELETE` | `/api/v1/orders/stop-loss/{symbol}` | `X-API-Key` | Cancel an active `STOP_LOSS_LIMIT` order for `{symbol}` |
+| `POST` | `/api/v1/orders/oco` | `X-API-Key` | Place a Spot OCO order with take-profit and trailing delta (BIPS) |
+| `DELETE` | `/api/v1/orders/oco/{symbol}` | `X-API-Key` | Cancel an active Spot OCO order list for `{symbol}` |
+| `GET` | `/api/v1/ledger/pnl` | `X-API-Key` | Query realized PnL summary, win rate, fees, and open positions |
+| `GET` | `/api/v1/ledger/orders` | `X-API-Key` | Query recent order execution records from the SQLAlchemy ledger |
+| `GET` | `/api/v1/risk/status` | Open | Inspect daily drawdown, open position limits, and circuit breaker state |
+| `POST` | `/api/v1/risk/reset` | `X-API-Key` | Reset a tripped daily drawdown circuit breaker |
+| `GET` | `/api/v1/streams/status` | Open | Inspect WebSocket stream state (`stopped`/`public`/`authenticated`) |
+| `POST` | `/api/v1/streams/start` | `X-API-Key` | Start Binance kline and optional user-data WebSocket streams |
+| `POST` | `/api/v1/streams/stop` | `X-API-Key` | Stop active WebSocket streams cleanly |
+| `GET` | `/api/v1/exchanges` | Open | List supported CCXT and native spot exchanges (5 adapters) |
+| `GET` | `/api/v1/exchanges/{exchange_id}/ticker/{symbol}` | Open | Fetch normalized spot ticker data for `{symbol}` from `{exchange_id}` |
+
+### 15 MCP Tools
+
+| MCP Tool | Category | Description |
+| :--- | :--- | :--- |
+| `get_bot_status` | Operations | Inspect trading loop state, scheduler, and integration readiness |
+| `analyze_market` | Quantitative | Compute Golden-Five scores (`EMA`, `SMA`, `Golden Cross`, `RSI`, `StochRSI`) |
+| `interpret_signal_with_gemini` | AI (Gemini 3.8 Flash) | Generate structured JSON risk commentary and optionally execute spot orders |
+| `run_strategy_backtest` | Backtesting | Run vectorized DCA strategy simulation (ROI, win rate, drawdown, Sharpe) |
+| `optimize_strategy_parameters` | Optimization | Run rolling Walk-Forward In-Sample/OOS parameter optimization and stability scoring |
+| `get_wallet_balances` | Portfolio | Retrieve Spot balances and total USDT valuation |
+| `manage_coinlist` | Watchlist | List, add, or remove symbols in `coinlist.txt` |
+| `place_spot_order` | Execution | Place an exchange-aligned Spot `BUY` or `SELL` market order |
+| `manage_stop_loss` | Protection | Place or cancel a `STOP_LOSS_LIMIT` sell order |
+| `place_oco_order` | Protection | Place a Spot OCO order with take-profit and trailing delta (BIPS) |
+| `get_pnl_ledger` | Ledger | Query realized PnL, win rate, recent orders, and open positions |
+| `get_risk_status` | Risk Guard | Inspect daily equity drawdown and circuit breaker status |
+| `reset_circuit_breaker` | Risk Guard | Acknowledge and reset a tripped daily drawdown circuit breaker |
+| `manage_websocket_streams` | Streams | Start, stop, or inspect real-time kline and user-data WebSocket streams |
+| `list_supported_exchanges` | Multi-Exchange | List supported CCXT spot exchanges or fetch normalized tickers by exchange |
+
+---
+
+## Project Structure
+
+```text
+Binance-Trading-Bot/
+├── .github/
+│   ├── ISSUE_TEMPLATE/             # Bug report, feature request, and custom issue templates
+│   └── workflows/
+│       └── ci.yml                  # GitHub Actions: pytest, smoke check, web build, GHCR & Dokploy
+├── assets/
+│   └── showcase/                   # Animated Quant Desk GIF & 4 high-res showcase screenshots
+├── docs/
+│   ├── README.md                   # Canonical project showcase, tour, API/MCP tables, & structure
+│   ├── ARCHITECTURE.md             # System architecture, Golden-Five, WFO, CCXT, API/MCP, & usage
+│   ├── DEPLOYMENT.md               # Local Python + Next.js, .env, Docker Compose, Dokploy, & CI/CD
+│   ├── CONTRIBUTING.md             # Contribution workflow, Python/Next.js standards, & test commands
+│   └── SECURITY.md                 # Key hygiene, X-API-Key, container hardening, & User Agreement
+├── src/
+│   ├── main.py                     # Unified CLI entrypoint (--mode all|api|bot|mcp)
+│   ├── config.py                   # Pydantic BaseSettings (.env, CCXT, DATABASE_URL, risk, WS, OCO)
+│   ├── constants.py                # Strategy constants, indicator periods, thresholds, messages
+│   ├── ai/
+│   │   └── gemini_service.py       # Gemini 3.8 Flash structured JSON analysis client
+│   ├── api/
+│   │   ├── app.py                  # FastAPI app factory, CORS, /health/live, /health/ready, /mcp
+│   │   └── routes.py               # Versioned /api/v1 REST control plane (24 routes)
+│   ├── bot/
+│   │   ├── main.py                 # Telegram polling & schedule runner
+│   │   ├── handlers.py             # Command & state-machine message handlers
+│   │   └── messenger.py            # Outbound Telegram notifications & reports
+│   ├── core/
+│   │   ├── calculations.py         # Binance LOT_SIZE quantity & PRICE_FILTER tick rounding
+│   │   └── indicators.py           # Pure Pandas/NumPy Golden-Five indicator engine
+│   ├── data/
+│   │   ├── database.py             # SQLAlchemy 2.0 engine, SQLite WAL, PostgreSQL normalization
+│   │   ├── ledger.py               # ORM models (orders, positions, realized_pnl, daily_equity)
+│   │   └── storage.py              # Thread-safe CSV persistence & automatic ledger mirroring
+│   ├── mcp/
+│   │   └── server.py               # Official 15-tool MCP server (stdio & /mcp Streamable HTTP)
+│   ├── services/
+│   │   ├── binance_service.py      # Binance Spot client, WS price cache lookup, & retries
+│   │   ├── exchange_adapter.py     # CCXT 5-exchange adapter (Binance, Bybit, OKX, Kraken, Coinbase)
+│   │   ├── market_data_service.py  # Candle fetching, wallet valuation, watchlist ranking
+│   │   ├── trading_service.py      # Market orders, STOP_LOSS_LIMIT, and OCO trailing-delta orders
+│   │   └── websocket_service.py    # ThreadedWebsocketManager kline + user-data stream watchdog
+│   ├── trading/
+│   │   ├── optimizer.py            # Rolling Walk-Forward optimizer & synthetic candle generator
+│   │   ├── risk_manager.py         # Daily max drawdown circuit breaker & exposure caps
+│   │   └── strategy.py             # Multi-timeframe signals, trailing SL, & vectorized backtester
+│   ├── utils/
+│   │   └── logger.py               # Console & logs/bot.log structured logger
+│   └── .data/
+│       └── coinlist.txt            # Default coinlist seed
+├── web/
+│   ├── package.json                # Next.js 16, React 19, Tailwind CSS v4, Radix UI, Recharts
+│   ├── next.config.ts              # Next.js configuration
+│   └── src/
+│       ├── app/                    # App Router layout, global theme, & entry page
+│       ├── components/             # Dashboard shell & 4 interactive Quant Desk views
+│       └── lib/                    # Live API client, TypeScript contracts, & demo telemetry
+├── tests/
+│   ├── test_ai_gemini.py           # Gemini 3.8 Flash structured signal tests
+│   ├── test_api.py                 # FastAPI endpoints, auth, & MCP mount tests
+│   ├── test_calculations.py        # Quantity, tick-size, and balance unit tests
+│   ├── test_ci_workflow.py         # GitHub Actions CI, web-build, & GHCR contract tests
+│   ├── test_docs_and_deploy.py     # Static contract tests for docs/, API/MCP parity, & Docker
+│   ├── test_indicators.py          # Golden-Five indicator tests
+│   ├── test_ledger.py              # SQLAlchemy SQLite WAL ledger & realized PnL tests
+│   ├── test_mcp.py                 # Official 15-tool MCP server & transport tests
+│   ├── test_optimizer_and_ccxt.py  # Walk-forward optimizer & CCXT 5-exchange adapter tests
+│   ├── test_risk_and_oco.py        # OCO trailing-delta BIPS & daily drawdown circuit breaker tests
+│   ├── test_services.py            # Mocked market data & order execution tests
+│   ├── test_storage.py             # CSV & coinlist storage tests
+│   └── test_websocket.py           # WebSocket stream manager, watchdog, & execution recording tests
+├── .dockerignore                   # Build context exclusions
+├── .env.example                    # Environment variable template
+├── Dockerfile                      # Non-root python:3.12-slim container with curl healthcheck
+├── LICENSE                         # MIT License
+├── docker-compose.yml              # Dokploy-ready service, healthcheck, DATABASE_URL, & volumes
+├── pyproject.toml                  # Project metadata & pytest configuration
+└── requirements.txt                # Python runtime dependencies
+```
+
+---
+
+## Documentation
+
+| Document | Description |
+| :--- | :--- |
+| [README](README.md) | Showcase overview, visual dashboard tour, 60-second keyless tour, API/MCP tables, & structure |
+| [Architecture & Reference](ARCHITECTURE.md) | Golden-Five engine, Walk-Forward Optimizer, CCXT 5-exchange adapter, Telegram ChatOps, & full API/MCP specs |
+| [Deployment Guide](DEPLOYMENT.md) | Local Python + Next.js setup, `.env` configuration, Docker Compose, GHCR, Dokploy, & CI/CD |
+| [Contributing Guide](CONTRIBUTING.md) | Fork/branch workflow, Python & Next.js code standards, and pytest/build test commands |
+| [Security & User Agreement](SECURITY.md) | API key hygiene, `X-API-Key` auth, container hardening, vulnerability disclosure, & risk agreement |
+
+---
+
+## Roadmap
+
+- [x] Pure Pandas/NumPy Golden-Five technical indicator engine
+- [x] Vectorized historical backtesting metrics (ROI, win rate, max drawdown, Sharpe) via API & MCP
+- [x] Rolling Walk-Forward Parameter Optimizer with blind OOS folds & stability scoring
+- [x] CCXT 5-Exchange Spot Adapter (`binance`, `bybit`, `okx`, `kraken`, `coinbase`)
+- [x] Interactive Next.js 16 Quant Desk web dashboard (`web/`) with keyless demo mode
+- [x] Exchange-safe `LOT_SIZE` quantity and `PRICE_FILTER` tick-size rounding
+- [x] Binance Spot OCO + Trailing Delta (BIPS) order protection
+- [x] Daily Max Drawdown Circuit Breaker & position concentration limits
+- [x] Real-Time WebSocket streams (`public` kline cache & `authenticated` user-data watchdog)
+- [x] SQLAlchemy 2.0 SQLite WAL / PostgreSQL PnL ledger (`orders`, `positions`, `realized_pnl`, `daily_equity`)
+- [x] FastAPI `/api/v1` control plane (24 routes) with `X-API-Key` auth and `/health/live`, `/health/ready`
+- [x] Official 15-tool MCP server (`stdio` and Streamable HTTP `/mcp`)
+- [x] Gemini 3.8 Flash structured JSON signal & risk assessment
+- [x] GitHub Actions CI + GHCR multi-tag container publishing & Dokploy webhook integration
+- [x] Binance Testnet & CCXT Sandbox toggles (`BINANCE_TESTNET`, `EXCHANGE_SANDBOX`)
+
+---
+
+## Contributing
+
+Contributions are warmly welcomed! Please read the [Contributing Guide](CONTRIBUTING.md) before opening a Pull Request, and run `python -m pytest -q` and `cd web && npm run build` locally before pushing.
+
+---
+
+## Security
+
+Never commit `.env`, exchange secrets, Telegram tokens, or API keys. Read our [Security Policy & User Agreement](SECURITY.md) for API key permission hardening (Spot-only, withdrawals disabled, IP allowlisting), `X-API-Key` enforcement, and responsible vulnerability disclosure.
+
+---
+
+## License
+
+Distributed under the **MIT License**. See [LICENSE](/LICENSE) for full terms.
+
+---
+
+## Financial Risk Disclaimer
+
+> **Warning:** This software is provided for **educational and research purposes only**. Cryptocurrency markets are highly volatile, and algorithmic trading carries substantial risk of financial loss. Past performance does not guarantee future results. Always test thoroughly before committing live funds. By running this software, you accept full responsibility for all trading outcomes and agree to the [User Agreement & Risk Terms](SECURITY.md#user-agreement--financial-risk-disclaimer).
+
+<div align="center">
+  <p>Built by <a href="https://github.com/beydah">Beydah Saglam</a></p>
+</div>

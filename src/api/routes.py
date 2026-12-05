@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import inspect
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Security, status
@@ -20,6 +21,16 @@ try:
     from src.ai import gemini_service
 except ImportError:  # pragma: no cover - optional when AI module is unavailable
     gemini_service = None  # type: ignore[assignment]
+
+try:
+    from src.trading import optimizer
+except ImportError:  # pragma: no cover - optional when optimizer module is unavailable
+    optimizer = None  # type: ignore[assignment]
+
+try:
+    from src.services import exchange_adapter
+except ImportError:  # pragma: no cover - optional when exchange adapter module is unavailable
+    exchange_adapter = None  # type: ignore[assignment]
 
 api_router = APIRouter(prefix="/api/v1", tags=["trading"])
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
@@ -46,6 +57,69 @@ def _get_gemini_service() -> Any:
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Gemini AI service is not available",
         ) from exc
+
+
+def _get_optimizer_module() -> Any:
+    """Return the `optimizer` module or raise HTTP 503 if unavailable."""
+    if optimizer is not None:
+        return optimizer
+    try:
+        from src.trading import optimizer as imported_optimizer
+
+        return imported_optimizer
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Walk-forward optimizer service is not available",
+        ) from exc
+
+
+def _get_exchange_adapter_module() -> Any:
+    """Return the `exchange_adapter` module or raise HTTP 503 if unavailable."""
+    if exchange_adapter is not None:
+        return exchange_adapter
+    try:
+        from src.services import exchange_adapter as imported_adapter
+
+        return imported_adapter
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Exchange adapter service is not available",
+        ) from exc
+
+
+def _call_walk_forward_optimization(
+    opt_mod: Any,
+    *,
+    symbol: str,
+    period: str,
+    in_sample_bars: int,
+    out_of_sample_bars: int,
+    initial_capital: float,
+) -> dict[str, Any]:
+    """Invoke `run_walk_forward_optimization` supporting `symbol` or `coin` first arg."""
+    fn = opt_mod.run_walk_forward_optimization
+    kwargs: dict[str, Any] = {
+        "period": period,
+        "in_sample_bars": in_sample_bars,
+        "out_of_sample_bars": out_of_sample_bars,
+        "initial_capital": initial_capital,
+    }
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        params = {}
+
+    has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if "symbol" in params or has_var_kw or not params:
+        kwargs = {"symbol": symbol, **kwargs}
+    elif "coin" in params:
+        kwargs = {"coin": symbol, **kwargs}
+    else:
+        kwargs = {"symbol": symbol, **kwargs}
+
+    return fn(**kwargs)
 
 
 def verify_api_key(api_key: str | None = Security(_api_key_header)) -> None:
@@ -124,6 +198,16 @@ class BacktestRequest(BaseModel):
     period: str = Field(default="4h", min_length=1, description="Candlestick timeframe")
     initial_capital: float = Field(default=1000.0, gt=0, description="Starting capital in USDT")
     monthly_addition: float = Field(default=100.0, ge=0, description="Monthly DCA contribution in USDT")
+
+
+class BacktestOptimizeRequest(BaseModel):
+    """Request payload for walk-forward Golden Five strategy parameter optimization."""
+
+    symbol: str = Field(..., min_length=1, description="Base ticker or USDT pair (e.g. BTC or BTCUSDT)")
+    period: str = Field(default="4h", min_length=1, description="Candlestick timeframe")
+    in_sample_bars: int = Field(default=160, gt=0, description="In-sample candle count per fold")
+    out_of_sample_bars: int = Field(default=60, gt=0, description="Out-of-sample candle count per fold")
+    initial_capital: float = Field(default=1000.0, gt=0, description="Starting capital in USDT")
 
 
 class BacktestResponse(BaseModel):
@@ -615,3 +699,57 @@ def start_websocket_streams(
 def stop_websocket_streams() -> dict[str, Any]:
     """Stop all active Binance WebSocket streams."""
     return websocket_service.stop_streams()
+
+
+@api_router.post("/backtest/optimize")
+def optimize_backtest(payload: BacktestOptimizeRequest) -> dict[str, Any]:
+    """Run walk-forward Golden Five parameter optimization for `payload.symbol`."""
+    opt_mod = _get_optimizer_module()
+    try:
+        result = _call_walk_forward_optimization(
+            opt_mod,
+            symbol=payload.symbol,
+            period=payload.period,
+            in_sample_bars=payload.in_sample_bars,
+            out_of_sample_bars=payload.out_of_sample_bars,
+            initial_capital=payload.initial_capital,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if isinstance(result, dict):
+        return result
+    return {"result": result}
+
+
+@api_router.get("/exchanges")
+def get_supported_exchanges() -> dict[str, Any]:
+    """Return supported CCXT and native exchange adapters."""
+    adapter_mod = _get_exchange_adapter_module()
+    try:
+        exchanges = adapter_mod.list_supported_exchanges()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if isinstance(exchanges, dict):
+        return exchanges
+    items = list(exchanges)
+    return {"exchanges": items, "count": len(items)}
+
+
+@api_router.get("/exchanges/{exchange_id}/ticker/{symbol}")
+def get_exchange_ticker(exchange_id: str, symbol: str) -> dict[str, Any]:
+    """Fetch normalized spot ticker data for `symbol` from `exchange_id`."""
+    adapter_mod = _get_exchange_adapter_module()
+    try:
+        adapter = adapter_mod.get_exchange_adapter(exchange_id)
+        ticker = adapter.fetch_ticker(symbol)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if isinstance(ticker, dict):
+        return ticker
+    return {"exchange_id": exchange_id, "symbol": symbol, "ticker": ticker}

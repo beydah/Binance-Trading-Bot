@@ -57,9 +57,32 @@ jobs:
           print("FastAPI/MCP smoke check passed:", payload)
           EOF
 
+  web-build:
+    name: Build Next.js Web Dashboard
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "web/package-lock.json"
+
+      - name: Install web dependencies
+        run: npm ci
+
+      - name: Build Next.js app
+        run: npm run build
+
   docker-ghcr:
     name: Build & Push GHCR Image
-    needs: test
+    needs: [test, web-build]
     runs-on: ubuntu-latest
     permissions:
       contents: read

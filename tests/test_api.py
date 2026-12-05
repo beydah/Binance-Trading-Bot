@@ -82,6 +82,9 @@ def test_openapi_schema_available(client):
     assert "/api/v1/streams/status" in schema["paths"]
     assert "/api/v1/streams/start" in schema["paths"]
     assert "/api/v1/streams/stop" in schema["paths"]
+    assert "/api/v1/backtest/optimize" in schema["paths"]
+    assert "/api/v1/exchanges" in schema["paths"]
+    assert "/api/v1/exchanges/{exchange_id}/ticker/{symbol}" in schema["paths"]
 
 
 def test_api_key_auth_enforcement(client, fake_settings):
@@ -509,3 +512,104 @@ def test_risk_and_streams_endpoints(client, fake_settings):
     assert ws_stop.status_code == 200
     mock_ws_stop.assert_called_once_with()
     assert ws_stop.json()["running"] is False
+
+
+def test_cors_middleware_allows_local_nextjs_origins(client):
+    for origin in ("http://localhost:3000", "http://127.0.0.1:3000"):
+        preflight = client.options(
+            "/api/v1/status",
+            headers={
+                "Origin": origin,
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "X-API-Key, Content-Type",
+            },
+        )
+        assert preflight.status_code == 200
+        assert preflight.headers.get("access-control-allow-origin") == origin
+
+        get_resp = client.get("/api/v1/status", headers={"Origin": origin})
+        assert get_resp.status_code == 200
+        assert get_resp.headers.get("access-control-allow-origin") == origin
+
+    disallowed = client.get("/api/v1/status", headers={"Origin": "https://untrusted.example.com"})
+    assert disallowed.status_code == 200
+    assert "access-control-allow-origin" not in disallowed.headers
+
+
+def test_backtest_optimize_endpoint(client):
+    sample_optimization = {
+        "symbol": "BTCUSDT",
+        "period": "4h",
+        "in_sample_bars": 160,
+        "out_of_sample_bars": 60,
+        "initial_capital": 1000.0,
+        "best_params": {"ema_fast": 20, "sma_slow": 160},
+        "out_of_sample_roi_pct": 18.4,
+        "folds_count": 3,
+    }
+    mock_optimizer = MagicMock()
+    mock_optimizer.run_walk_forward_optimization.return_value = sample_optimization
+
+    with patch("src.api.routes.optimizer", mock_optimizer):
+        resp = client.post(
+            "/api/v1/backtest/optimize",
+            json={
+                "symbol": "BTC",
+                "period": "4h",
+                "in_sample_bars": 160,
+                "out_of_sample_bars": 60,
+                "initial_capital": 1000.0,
+            },
+        )
+    assert resp.status_code == 200
+    mock_optimizer.run_walk_forward_optimization.assert_called_once_with(
+        symbol="BTC",
+        period="4h",
+        in_sample_bars=160,
+        out_of_sample_bars=60,
+        initial_capital=1000.0,
+    )
+    assert resp.json()["out_of_sample_roi_pct"] == 18.4
+
+    mock_optimizer.run_walk_forward_optimization.side_effect = ValueError("Insufficient candles")
+    with patch("src.api.routes.optimizer", mock_optimizer):
+        bad_resp = client.post("/api/v1/backtest/optimize", json={"symbol": "BTC"})
+    assert bad_resp.status_code == 400
+    assert "Insufficient candles" in bad_resp.json()["detail"]
+
+
+def test_exchanges_and_ticker_endpoints(client):
+    mock_adapter_module = MagicMock()
+    mock_adapter_module.list_supported_exchanges.return_value = [
+        {"id": "binance", "name": "Binance", "ccxt": True},
+        {"id": "bybit", "name": "Bybit", "ccxt": True},
+    ]
+    mock_adapter = MagicMock()
+    mock_adapter.fetch_ticker.return_value = {
+        "exchange": "binance",
+        "symbol": "BTCUSDT",
+        "last": 65250.0,
+        "bid": 65249.0,
+        "ask": 65251.0,
+    }
+    mock_adapter_module.get_exchange_adapter.return_value = mock_adapter
+
+    with patch("src.api.routes.exchange_adapter", mock_adapter_module):
+        exchanges_resp = client.get("/api/v1/exchanges")
+        ticker_resp = client.get("/api/v1/exchanges/binance/ticker/BTCUSDT")
+
+    assert exchanges_resp.status_code == 200
+    assert exchanges_resp.json()["count"] == 2
+    assert exchanges_resp.json()["exchanges"][0]["id"] == "binance"
+    mock_adapter_module.list_supported_exchanges.assert_called_once_with()
+
+    assert ticker_resp.status_code == 200
+    assert ticker_resp.json()["last"] == 65250.0
+    mock_adapter_module.get_exchange_adapter.assert_called_once_with("binance")
+    mock_adapter.fetch_ticker.assert_called_once_with("BTCUSDT")
+
+    mock_adapter_module.get_exchange_adapter.side_effect = ValueError("Unsupported exchange: unknown")
+    with patch("src.api.routes.exchange_adapter", mock_adapter_module):
+        unknown_resp = client.get("/api/v1/exchanges/unknown/ticker/BTCUSDT")
+    assert unknown_resp.status_code == 400
+    assert "Unsupported exchange" in unknown_resp.json()["detail"]

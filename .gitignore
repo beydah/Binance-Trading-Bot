@@ -135,3 +135,11 @@ logs/
 !wallet_changes.csv # Example: keep changes history if crucial? Usually ignore data.
 !coinlist_changes.csv
 coinlist.txt # Keep coinlist config?
+
+# Next.js Frontend (web/)
+!web/src/lib/
+!web/src/lib/**
+web/node_modules/
+web/.next/
+web/out/
+*.tsbuildinfo

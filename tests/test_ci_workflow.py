@@ -59,6 +59,7 @@ def test_ci_workflow_exists_and_parses_cleanly() -> None:
         assert triggers["pull_request"]["branches"] == ["main"]
         assert "workflow_dispatch" in triggers
         assert "test" in parsed["jobs"]
+        assert "web-build" in parsed["jobs"]
         assert "docker-ghcr" in parsed["jobs"]
     else:
         assert "workflow_dispatch:" in text
@@ -93,8 +94,39 @@ def test_ci_test_job_runs_pytest_and_smoke_check_without_secrets() -> None:
         assert "secrets." not in test_section, "Test job must not require external secrets"
 
 
+def test_ci_web_build_job_builds_nextjs_dashboard() -> None:
+    """The web-build job must set up Node 22 with npm cache and build the Next.js app in web/."""
+    text = WORKFLOW_PATH.read_text(encoding="utf-8")
+    parsed = _load_yaml_or_fallback(WORKFLOW_PATH)
+
+    assert "actions/setup-node@v4" in text
+    assert 'node-version: "22"' in text or "node-version: '22'" in text
+    assert 'cache: "npm"' in text or "cache: 'npm'" in text
+    assert 'cache-dependency-path: "web/package-lock.json"' in text
+    assert "working-directory: web" in text
+    assert "npm ci" in text
+    assert "npm run build" in text
+
+    if parsed is not None:
+        web_job = parsed["jobs"]["web-build"]
+        assert web_job["runs-on"] == "ubuntu-latest"
+        assert web_job["defaults"]["run"]["working-directory"] == "web"
+        assert "secrets." not in str(web_job), "web-build job must not require external secrets"
+
+        steps_by_uses = {step.get("uses"): step for step in web_job["steps"] if "uses" in step}
+        assert "actions/checkout@v4" in steps_by_uses
+        node_step = steps_by_uses["actions/setup-node@v4"]
+        assert str(node_step["with"]["node-version"]) == "22"
+        assert node_step["with"]["cache"] == "npm"
+        assert node_step["with"]["cache-dependency-path"] == "web/package-lock.json"
+
+        run_commands = [step["run"] for step in web_job["steps"] if "run" in step]
+        assert "npm ci" in run_commands
+        assert "npm run build" in run_commands
+
+
 def test_ci_docker_ghcr_job_enforces_lowercase_repo_and_gates_push() -> None:
-    """docker-ghcr job must depend on test, lowercase GITHUB_REPOSITORY, and gate push/login on non-PRs."""
+    """docker-ghcr job must depend on test and web-build, lowercase GITHUB_REPOSITORY, and gate push/login on non-PRs."""
     text = WORKFLOW_PATH.read_text(encoding="utf-8")
     parsed = _load_yaml_or_fallback(WORKFLOW_PATH)
 
@@ -110,7 +142,7 @@ def test_ci_docker_ghcr_job_enforces_lowercase_repo_and_gates_push() -> None:
 
     if parsed is not None:
         ghcr_job = parsed["jobs"]["docker-ghcr"]
-        assert ghcr_job["needs"] == "test"
+        assert ghcr_job["needs"] == ["test", "web-build"]
         assert ghcr_job["runs-on"] == "ubuntu-latest"
         assert ghcr_job["permissions"] == {"contents": "read", "packages": "write"}
 

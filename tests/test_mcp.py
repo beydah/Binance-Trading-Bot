@@ -2,7 +2,7 @@
 
 import json
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -25,6 +25,8 @@ EXPECTED_TOOLS = {
     "get_risk_status",
     "reset_circuit_breaker",
     "manage_websocket_streams",
+    "optimize_strategy_parameters",
+    "list_supported_exchanges",
 }
 
 
@@ -38,11 +40,11 @@ def _parse_tool_result(result: Any) -> dict[str, Any]:
     return json.loads(text)
 
 
-async def test_mcp_lists_all_thirteen_expected_tools() -> None:
-    """mcp.list_tools() must expose all 13 expected trading, risk, ledger, and stream tools."""
+async def test_mcp_lists_all_fifteen_expected_tools() -> None:
+    """mcp.list_tools() must expose all 15 expected trading, optimization, exchange, risk, ledger, and stream tools."""
     tools = await mcp.list_tools()
     tool_names = {tool.name for tool in tools}
-    assert len(tool_names) == 13
+    assert len(tool_names) == 15
     assert tool_names == EXPECTED_TOOLS
 
 
@@ -407,6 +409,72 @@ async def test_mcp_call_wave2_oco_ledger_risk_and_streams() -> None:
         )
         assert ws_bad["success"] is False
         assert "Unsupported action" in ws_bad["error"]
+
+
+async def test_mcp_call_optimize_strategy_parameters_and_exchanges() -> None:
+    """Verify the 2 Wave 1 MCP tools: optimize_strategy_parameters and list_supported_exchanges."""
+    mock_optimizer = MagicMock()
+    mock_optimizer.run_walk_forward_optimization.return_value = {
+        "symbol": "BTCUSDT",
+        "period": "4h",
+        "in_sample_bars": 120,
+        "out_of_sample_bars": 40,
+        "initial_capital": 2500.0,
+        "out_of_sample_roi_pct": 14.25,
+        "folds_count": 4,
+    }
+    with patch("src.mcp.server.optimizer", mock_optimizer):
+        opt_res = _parse_tool_result(
+            await mcp.call_tool(
+                "optimize_strategy_parameters",
+                {
+                    "symbol": "BTC",
+                    "period": "4h",
+                    "in_sample_bars": 120,
+                    "out_of_sample_bars": 40,
+                    "initial_capital": 2500.0,
+                },
+            )
+        )
+    mock_optimizer.run_walk_forward_optimization.assert_called_once_with(
+        symbol="BTC",
+        period="4h",
+        in_sample_bars=120,
+        out_of_sample_bars=40,
+        initial_capital=2500.0,
+    )
+    assert opt_res["out_of_sample_roi_pct"] == 14.25
+    assert opt_res["folds_count"] == 4
+
+    mock_adapter_module = MagicMock()
+    mock_adapter_module.list_supported_exchanges.return_value = [
+        {"id": "binance", "name": "Binance"},
+        {"id": "kraken", "name": "Kraken"},
+    ]
+    mock_adapter = MagicMock()
+    mock_adapter.fetch_ticker.return_value = {
+        "symbol": "ETHUSDT",
+        "last": 3450.0,
+    }
+    mock_adapter_module.get_exchange_adapter.return_value = mock_adapter
+
+    with patch("src.mcp.server.exchange_adapter", mock_adapter_module):
+        list_res = _parse_tool_result(await mcp.call_tool("list_supported_exchanges", {}))
+        ticker_res = _parse_tool_result(
+            await mcp.call_tool(
+                "list_supported_exchanges",
+                {"exchange_id": "binance", "symbol": "ETHUSDT"},
+            )
+        )
+
+    mock_adapter_module.list_supported_exchanges.assert_called_once_with()
+    assert list_res["count"] == 2
+    assert list_res["exchanges"][0]["id"] == "binance"
+
+    mock_adapter_module.get_exchange_adapter.assert_called_once_with("binance")
+    mock_adapter.fetch_ticker.assert_called_once_with("ETHUSDT")
+    assert ticker_res["exchange_id"] == "binance"
+    assert ticker_res["last"] == 3450.0
 
 
 def test_mcp_server_cli_transports() -> None:

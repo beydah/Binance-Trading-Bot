@@ -19,6 +19,12 @@ class Settings(BaseSettings):
     binance_secret: str = Field(default="")
     binance_testnet: bool = Field(default=False)
 
+    exchange_provider: str = Field(default="binance")
+    exchange_api_key: str = Field(default="")
+    exchange_api_secret: str = Field(default="")
+    exchange_passphrase: str = Field(default="")
+    exchange_sandbox: bool = Field(default=False)
+
     telegram_token: str = Field(default="")
     telegram_user_id: str = Field(default="")
 
