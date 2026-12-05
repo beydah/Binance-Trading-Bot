@@ -104,6 +104,10 @@ The core trading engine (`src/core/indicators.py` and `src/trading/strategy.py`)
 - **Sell Threshold (`GOLDEN_FIVE_SELL_LIMIT = 4`)**: At least **4 of 5** bearish signals on `15m` while `4h` is not strongly bullish cancels open stop-loss orders and executes an exchange-aligned market exit.
 - **Exchange Precision Rounding (`src/core/calculations.py`)**: Market quantities are truncated strictly to Binance `LOT_SIZE` (`minQty`, `maxQty`, `stepSize`) and verified against `NOTIONAL` / `MIN_NOTIONAL`. Limit/stop prices are rounded down to `PRICE_FILTER` (`tickSize`).
 - **Minimum USDT Guard (`MIN_USDT_BALANCE = 10`)**: Balances below `10 USDT` are ignored during automated trading evaluations.
+- **Smart Execution & Slippage Modeling (`run_backtest`, `tests/test_trailing_and_slippage.py`)**:
+  - **Rising Ratchet Trailing Stop-Loss (`trailing_stop_pct`, default recommended `8.0%` via `DEFAULT_RECOMMENDED_TRAILING_STOP_PCT`)**: Checks stop breach conservatively against intrabar `low` before updating `highest_since_entry`, ratchets `current_trailing_stop` strictly upward, and fills gap-downs at `min(open, current_trailing_stop)`.
+  - **Descending Trailing-Buy Entry Delay (`trailing_buy_pct`, `entry_delay_bars`, `smart_execution`)**: When `smart_execution=True` (or explicit parameters are set; recommended defaults `trailing_buy_pct=0.75%`, `entry_delay_bars=3`), a `BUY` signal enters a pending window that trails downward (`lowest_since_signal * (1 + trailing_buy_pct / 100)`) and triggers either on an intrabar rebound (`max(open, buy_trigger)`) or upon reaching `entry_delay_bars`, reporting `trailing_stop_exits` and `avg_entry_improvement_bps`.
+  - **Configurable `slippage_bps`**: Applies symmetric basis-point execution slippage (`>= 0`) on buys/sells in both `run_backtest` and the Walk-Forward Optimizer (`POST /api/v1/backtest`, `POST /api/v1/backtest/optimize`, MCP `run_strategy_backtest`, and `optimize_strategy_parameters`).
 
 ---
 
@@ -116,7 +120,7 @@ The walk-forward engine (`src/trading/optimizer.py`) eliminates curve-fitting an
   - `slow_ma`: `[50, 80, 120]` (enforces `fast_ma < slow_ma`)
   - `rsi_buy`: `[25, 30, 35]`
   - `rsi_sell`: `[65, 70, 75]` (enforces `rsi_buy < rsi_sell`)
-- **Causal Lagged Execution**: Every simulation executes `signal.shift(1)` inside `_simulate_strategy_window()` so decisions computed at bar `t - 1` apply strictly to return `(t - 1 -> t)`.
+- **Causal Lagged Execution & Slippage**: Every simulation executes `signal.shift(1)` inside `_simulate_strategy_window()` so decisions computed at bar `t - 1` apply strictly to return `(t - 1 -> t)`. Configurable `slippage_bps` (plus optional `smart_execution`, `trailing_stop_pct`, `trailing_buy_pct`, and `entry_delay_bars` forwarded by `run_walk_forward_optimization`) deducts realistic per-trade execution costs monotonically across In-Sample and Out-of-Sample folds.
 - **Rolling In-Sample / Out-of-Sample Folds**:
   - Optimizes parameters on `[is_start : is_end]` ranked by annualized Sharpe Ratio (tie-broken by ROI %).
   - Pre-warms causal indicators across `[is_start : oos_end]` and evaluates exclusively on blind Out-of-Sample bars `[is_end : oos_end]`.
@@ -174,7 +178,7 @@ Inspect state via `GET /api/v1/risk/status` (or MCP `get_risk_status`) and reset
 
 - **Correlation & Covariance**: Computes log returns across aligned lookback bars (`3..1000`), a symmetric Pearson correlation matrix (`correlation_matrix`), and a sample covariance matrix (`covariance_matrix`).
 - **Parametric & Historical VaR / CVaR**: Reports 1-day or multi-day (`horizon_days` 1..365) 95% and 99% Value at Risk (`var_95_pct`, `var_95_usdt`, `var_99_pct`, `var_99_usdt`) and Expected Shortfall / CVaR (`cvar_95_pct`, `cvar_95_usdt`, `cvar_99_pct`, `cvar_99_usdt`) alongside `diversification_benefit_pct` and `diversification_savings_usdt`.
-- **Interfaces & Telemetry**: Exposed via `GET /api/v1/risk/var`, `POST /api/v1/risk/var`, and MCP `calculate_portfolio_var`, and updates the Prometheus gauge `bot_portfolio_var_95_pct`.
+- **Interfaces, Telemetry & Next.js `RiskView` Bridge**: Exposed via `GET /api/v1/risk/var`, `POST /api/v1/risk/var`, and MCP `calculate_portfolio_var`, updating the Prometheus gauge `bot_portfolio_var_95_pct`. On the frontend, `web/src/lib/api-client.ts` (`loadDashboardBundle()` and `fetchLivePortfolioVar()`) streams live `/api/v1/risk/var` payloads—authenticating via `NEXT_PUBLIC_API_KEY` (`X-API-Key`) when configured—directly into the Next.js `RiskView` (`web/src/components/views/risk-view.tsx`) correlation matrix and VaR/CVaR panels, falling back gracefully to deterministic demo data offline.
 
 ---
 
@@ -212,9 +216,10 @@ If no message arrives within `WS_STALE_TIMEOUT_SECONDS` (default `90`), `check_w
   - `bot_ws_reconnects_total` (`stream_type`) & `bot_ws_active_streams` (`stream_type`).
   - `bot_daily_drawdown_pct`, `bot_circuit_breaker_tripped`, & `bot_portfolio_var_95_pct`.
   - `bot_gemini_requests_total` (`model`, `outcome`) & `bot_gemini_latency_seconds` (`model`).
-- **Prebuilt Prometheus & Grafana Configs**:
-  - [`deploy/prometheus/prometheus.yml`](/deploy/prometheus/prometheus.yml) provides a 15-second scrape configuration for `/metrics`.
-  - [`deploy/grafana/binance-bot-dashboard.json`](/deploy/grafana/binance-bot-dashboard.json) provides a ready-to-import Grafana dashboard (`${DS_PROMETHEUS}`) visualizing circuit breaker state, daily drawdown, portfolio VaR, WebSocket stream health, HTTP request rates/latency, order executions, and Gemini AI metrics.
+- **Prebuilt Prometheus & Grafana Stack (`deploy/` & `--profile observability`)**:
+  - [`deploy/prometheus/prometheus.yml`](/deploy/prometheus/prometheus.yml) provides a 15-second scrape configuration targeting `bot:8000` on `/metrics`.
+  - [`deploy/grafana/binance-bot-dashboard.json`](/deploy/grafana/binance-bot-dashboard.json) and auto-provisioning manifests under `deploy/grafana/provisioning/` ([`prometheus.yml`](/deploy/grafana/provisioning/datasources/prometheus.yml), [`dashboards.yml`](/deploy/grafana/provisioning/dashboards/dashboards.yml)) power Grafana `11.3.1` (`Trading Bot` folder) visualizing circuit breaker state, daily drawdown, portfolio VaR, WebSocket stream health, HTTP request rates/latency, order executions, and Gemini AI metrics.
+  - Run `docker compose --profile observability up -d` to launch `prometheus` (`:9090`) and auto-provisioned `grafana` (`:3001`, container port `3000`) alongside `bot` (`:8000`).
 - **Exposition & Snapshot Endpoints**:
   - `GET /metrics` returns Prometheus exposition format (`CONTENT_TYPE_LATEST`) via `render_prometheus_metrics()`, or HTTP `404` when `METRICS_ENABLED=false`.
   - `GET /api/v1/telemetry` and MCP `get_telemetry_summary` return `get_telemetry_snapshot()`, serializing metric families and recent spans.

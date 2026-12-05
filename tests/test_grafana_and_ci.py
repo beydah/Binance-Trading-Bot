@@ -21,6 +21,12 @@ except ImportError:  # pragma: no cover - fallback when PyYAML is unavailable
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEPLOY_DIR = REPO_ROOT / "deploy"
 GRAFANA_DASHBOARD_PATH = DEPLOY_DIR / "grafana" / "binance-bot-dashboard.json"
+GRAFANA_DATASOURCE_PROVISIONING_PATH = (
+    DEPLOY_DIR / "grafana" / "provisioning" / "datasources" / "prometheus.yml"
+)
+GRAFANA_DASHBOARD_PROVISIONING_PATH = (
+    DEPLOY_DIR / "grafana" / "provisioning" / "dashboards" / "dashboards.yml"
+)
 PROMETHEUS_CONFIG_PATH = DEPLOY_DIR / "prometheus" / "prometheus.yml"
 CI_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
@@ -100,7 +106,7 @@ def test_grafana_dashboard_schema_variables_and_all_11_metrics() -> None:
 
 
 def test_prometheus_scrape_config_targets_bot_metrics() -> None:
-    """prometheus.yml must configure 15s scrape interval for binance-trading-bot /metrics."""
+    """prometheus.yml must configure 15s scrape interval for binance-trading-bot /metrics on bot:8000."""
     assert PROMETHEUS_CONFIG_PATH.is_file(), f"Missing Prometheus config: {PROMETHEUS_CONFIG_PATH}"
     raw_text = PROMETHEUS_CONFIG_PATH.read_text(encoding="utf-8")
     parsed = _load_yaml(PROMETHEUS_CONFIG_PATH)
@@ -108,7 +114,7 @@ def test_prometheus_scrape_config_targets_bot_metrics() -> None:
     assert "15s" in raw_text
     assert "binance-trading-bot" in raw_text
     assert "/metrics" in raw_text
-    assert "binance-trading-bot:8000" in raw_text
+    assert "bot:8000" in raw_text
 
     if parsed:
         assert parsed["global"]["scrape_interval"] == "15s"
@@ -122,23 +128,51 @@ def test_prometheus_scrape_config_targets_bot_metrics() -> None:
             for cfg in bot_job.get("static_configs", [])
             for target in cfg.get("targets", [])
         ]
-        assert "binance-trading-bot:8000" in static_targets
+        assert "bot:8000" in static_targets
+
+
+def test_grafana_provisioning_datasources_and_dashboards() -> None:
+    """Grafana provisioning configs must bind Prometheus uid=prometheus and /var/lib/grafana/dashboards."""
+    assert GRAFANA_DATASOURCE_PROVISIONING_PATH.is_file(), (
+        f"Missing Grafana datasource provisioning file: {GRAFANA_DATASOURCE_PROVISIONING_PATH}"
+    )
+    ds_parsed = _load_yaml(GRAFANA_DATASOURCE_PROVISIONING_PATH)
+    datasources = ds_parsed.get("datasources", [])
+    assert len(datasources) >= 1
+    prom_ds = next((ds for ds in datasources if ds.get("uid") == "prometheus"), None)
+    assert prom_ds is not None, "Expected Prometheus datasource with uid=prometheus"
+    assert prom_ds["type"] == "prometheus"
+    assert prom_ds["url"] == "http://prometheus:9090"
+    assert prom_ds["isDefault"] is True
+
+    assert GRAFANA_DASHBOARD_PROVISIONING_PATH.is_file(), (
+        f"Missing Grafana dashboard provisioning file: {GRAFANA_DASHBOARD_PROVISIONING_PATH}"
+    )
+    dash_parsed = _load_yaml(GRAFANA_DASHBOARD_PROVISIONING_PATH)
+    providers = dash_parsed.get("providers", [])
+    assert len(providers) >= 1
+    assert any(
+        provider.get("options", {}).get("path") == "/var/lib/grafana/dashboards"
+        for provider in providers
+    ), "Expected Grafana dashboard provider path /var/lib/grafana/dashboards"
 
 
 def test_ci_workflow_enforces_pip_audit_and_npm_audit_gates() -> None:
-    """ci.yml must run pip-audit in test job and npm audit --audit-level=moderate in web-build job."""
+    """ci.yml must run pip-audit and Bandit SAST in test job and npm audit --audit-level=moderate in web-build job."""
     assert CI_WORKFLOW_PATH.is_file(), f"Missing CI workflow: {CI_WORKFLOW_PATH}"
     raw_text = CI_WORKFLOW_PATH.read_text(encoding="utf-8")
     parsed = _load_yaml(CI_WORKFLOW_PATH)
 
     assert "pip install pip-audit" in raw_text
     assert "pip-audit -r requirements.txt" in raw_text
+    assert "bandit -r src -ll -q" in raw_text
     assert "npm audit --audit-level=moderate" in raw_text
 
     if parsed:
         test_steps = parsed["jobs"]["test"]["steps"]
         test_runs = [step.get("run", "") for step in test_steps]
         assert any("pip-audit -r requirements.txt" in cmd for cmd in test_runs)
+        assert any("bandit -r src -ll -q" in cmd for cmd in test_runs)
 
         web_steps = parsed["jobs"]["web-build"]["steps"]
         web_runs = [step.get("run", "") for step in web_steps]
@@ -146,13 +180,16 @@ def test_ci_workflow_enforces_pip_audit_and_npm_audit_gates() -> None:
 
 
 def test_pyproject_and_requirements_version_websockets_and_pytest_loop_scope() -> None:
-    """pyproject.toml and requirements.txt must declare 0.5.0, websockets>=14.0, and warning-free pytest config."""
+    """pyproject.toml and requirements.txt must declare 0.6.0, websockets>=14.0, bandit>=1.7.9, and warning-free pytest config."""
     pyproject = tomllib.loads(PYPROJECT_PATH.read_text(encoding="utf-8"))
     project = pyproject["project"]
-    assert project["version"] == "0.5.0"
+    assert project["version"] == "0.6.0"
 
     deps = [d.lower() for d in project.get("dependencies", [])]
     assert any(d.startswith("websockets>=14.0") for d in deps), "websockets>=14.0 missing from pyproject.toml"
+
+    dev_deps = [d.lower() for d in project.get("optional-dependencies", {}).get("dev", [])]
+    assert any(d.startswith("bandit>=1.7.9") for d in dev_deps), "bandit>=1.7.9 missing from pyproject.toml dev deps"
 
     req_lines = [
         line.split("#", 1)[0].strip().lower()
@@ -161,6 +198,9 @@ def test_pyproject_and_requirements_version_websockets_and_pytest_loop_scope() -
     ]
     assert any(line.startswith("websockets>=14.0") for line in req_lines), (
         "websockets>=14.0 missing from requirements.txt"
+    )
+    assert any(line.startswith("bandit>=1.7.9") for line in req_lines), (
+        "bandit>=1.7.9 missing from requirements.txt"
     )
 
     pytest_cfg = pyproject["tool"]["pytest"]["ini_options"]

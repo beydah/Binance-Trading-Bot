@@ -22,6 +22,10 @@ from src.services import trading_service as EXECUTE
 from src.trading.risk_manager import RISK_MANAGER
 from src.utils.logger import LOGGER
 
+DEFAULT_RECOMMENDED_TRAILING_STOP_PCT = 8.0
+DEFAULT_RECOMMENDED_TRAILING_BUY_PCT = 0.75
+DEFAULT_RECOMMENDED_ENTRY_DELAY_BARS = 3
+
 _PERIODS_PER_YEAR: dict[str, int] = {
     "1m": 525600,
     "5m": 105120,
@@ -50,18 +54,19 @@ _BARS_PER_MONTH: dict[str, int] = {
 
 
 def check_stop_loss(p_coin: str, p_price: float, p_stop_loss_price: float) -> bool:
-    """Update trailing stop loss upwards or clean up triggered stop-loss order."""
+    """Update trailing stop loss strictly upwards or clean up triggered stop-loss order."""
     try:
         current_price = float(p_price)
         stop_price = float(p_stop_loss_price)
+        new_stop = current_price * float(STOP_LOSS_RATE)
 
-        if (current_price * STOP_LOSS_RATE) > stop_price:
+        if new_stop > stop_price:
             LOGGER.info(f"Updating Stop Loss for {p_coin}")
             EXECUTE.remove_stop_loss(p_coin)
             EXECUTE.place_stop_loss(p_coin)
             return False
 
-        elif current_price < stop_price:
+        if current_price <= stop_price:
             LOGGER.info(f"Stop Loss Triggered for {p_coin}")
             EXECUTE.remove_stop_loss(p_coin)
             return True
@@ -207,14 +212,54 @@ def process_buy_signals() -> None:
         LOGGER.error(f"Process Buy Signals Error: {e}")
 
 
+def _extract_ohlc_column(
+    frame: pd.DataFrame,
+    candidates: tuple[str, ...],
+    fallback: pd.Series,
+) -> pd.Series:
+    """Return numeric OHLC column aligned to `fallback`, falling back to close prices."""
+    for col in candidates:
+        if col in frame.columns:
+            series = pd.to_numeric(frame[col], errors="coerce")
+            return series.fillna(fallback).astype("float64")
+    return fallback
+
+
 def run_backtest(
     coin: str,
     period: str = "4h",
     initial_capital: float = 1000.0,
     monthly_addition: float = 100.0,
     candles_df: pd.DataFrame | None = None,
+    slippage_bps: float = 0.0,
+    trailing_stop_pct: float | None = None,
+    trailing_buy_pct: float | None = None,
+    entry_delay_bars: int = DEFAULT_RECOMMENDED_ENTRY_DELAY_BARS,
+    smart_execution: bool = False,
 ) -> dict[str, Any]:
     """Run a Golden Five strategy backtest over historical or supplied candles."""
+    if slippage_bps < 0:
+        raise ValueError("slippage_bps must be non-negative")
+    if trailing_stop_pct is not None and trailing_stop_pct < 0:
+        raise ValueError("trailing_stop_pct must be non-negative")
+    if trailing_buy_pct is not None and trailing_buy_pct < 0:
+        raise ValueError("trailing_buy_pct must be non-negative")
+    if entry_delay_bars < 0:
+        raise ValueError("entry_delay_bars must be non-negative")
+
+    eff_slippage_bps = float(slippage_bps)
+    eff_trailing_stop_pct = (
+        float(DEFAULT_RECOMMENDED_TRAILING_STOP_PCT)
+        if (smart_execution and trailing_stop_pct is None)
+        else (0.0 if trailing_stop_pct is None else float(trailing_stop_pct))
+    )
+    eff_trailing_buy_pct = (
+        float(DEFAULT_RECOMMENDED_TRAILING_BUY_PCT)
+        if (smart_execution and trailing_buy_pct is None)
+        else (0.0 if trailing_buy_pct is None else float(trailing_buy_pct))
+    )
+    eff_entry_delay_bars = int(entry_delay_bars)
+
     cleaned_coin = coin.upper().strip()
     if cleaned_coin.endswith("USDT") and len(cleaned_coin) > 4:
         base_coin = cleaned_coin[:-4]
@@ -223,8 +268,7 @@ def run_backtest(
         base_coin = cleaned_coin
         symbol = f"{cleaned_coin}USDT"
 
-    df = candles_df.copy() if candles_df is not None else DATA.get_candle_data(base_coin, period, CANDLE_LIMIT)
-    if df is None or df.empty:
+    def _empty_result() -> dict[str, Any]:
         return {
             "symbol": symbol,
             "period": period,
@@ -239,32 +283,35 @@ def run_backtest(
             "win_rate_pct": 0.0,
             "max_drawdown_pct": 0.0,
             "sharpe_ratio": 0.0,
+            "slippage_bps": round(eff_slippage_bps, 4),
+            "trailing_stop_pct": round(eff_trailing_stop_pct, 4),
+            "trailing_buy_pct": round(eff_trailing_buy_pct, 4),
+            "entry_delay_bars": eff_entry_delay_bars,
+            "trailing_stop_exits": 0,
+            "avg_entry_improvement_bps": 0.0,
         }
 
+    df = candles_df.copy() if candles_df is not None else DATA.get_candle_data(base_coin, period, CANDLE_LIMIT)
+    if df is None or df.empty:
+        return _empty_result()
+
     close_col = "Close Price" if "Close Price" in df.columns else "close"
-    closes = pd.to_numeric(df[close_col], errors="coerce").dropna().reset_index(drop=True)
+    working = df.copy()
+    working["_close_num"] = pd.to_numeric(working[close_col], errors="coerce")
+    working = working.dropna(subset=["_close_num"]).reset_index(drop=True)
+    closes = working["_close_num"].astype("float64")
     if len(closes) < 3:
-        return {
-            "symbol": symbol,
-            "period": period,
-            "initial_capital": round(float(initial_capital), 2),
-            "monthly_addition": round(float(monthly_addition), 2),
-            "total_invested": round(float(initial_capital), 2),
-            "final_equity": round(float(initial_capital), 2),
-            "roi_pct": 0.0,
-            "total_trades": 0,
-            "buy_trades": 0,
-            "sell_trades": 0,
-            "win_rate_pct": 0.0,
-            "max_drawdown_pct": 0.0,
-            "sharpe_ratio": 0.0,
-        }
+        return _empty_result()
+
+    opens = _extract_ohlc_column(working, ("Open Price", "open"), closes)
+    highs = _extract_ohlc_column(working, ("High Price", "high"), closes)
+    lows = _extract_ohlc_column(working, ("Low Price", "low"), closes)
 
     # Parse optional timestamp column for calendar-month DCA additions.
     timestamps: pd.Series | None = None
     for ts_col in ("Open Time", "Close Time", "timestamp", "open_time"):
-        if ts_col in df.columns:
-            parsed = pd.to_datetime(df[ts_col], errors="coerce")
+        if ts_col in working.columns:
+            parsed = pd.to_datetime(working[ts_col], errors="coerce")
             if parsed.notna().all():
                 timestamps = parsed.reset_index(drop=True)
                 break
@@ -290,7 +337,51 @@ def run_backtest(
     sell_trades = 0
     winning_trades = 0
     closed_trades = 0
+    trailing_stop_exits = 0
     fee_factor = float(BINANCE_COMISSION_RATE)
+
+    highest_since_entry = 0.0
+    current_trailing_stop = 0.0
+    pending_buy = False
+    pending_bars_elapsed = 0
+    signal_ref_price = 0.0
+    lowest_since_signal = 0.0
+    buy_trigger = 0.0
+    entry_improvements_bps: list[float] = []
+
+    def _execute_buy(base_price: float) -> None:
+        nonlocal cash, coin_qty, avg_entry_price, buy_trades
+        nonlocal highest_since_entry, current_trailing_stop
+        actual_buy_price = base_price * (1.0 + eff_slippage_bps / 10000.0)
+        if actual_buy_price <= 0:
+            return
+        bought_qty = (cash / actual_buy_price) * fee_factor
+        total_cost = (coin_qty * avg_entry_price) + cash
+        coin_qty += bought_qty
+        avg_entry_price = total_cost / coin_qty if coin_qty > 0 else actual_buy_price
+        cash = 0.0
+        buy_trades += 1
+        if eff_trailing_stop_pct > 0:
+            highest_since_entry = max(highest_since_entry, actual_buy_price)
+            candidate_stop = highest_since_entry * (1.0 - eff_trailing_stop_pct / 100.0)
+            current_trailing_stop = max(current_trailing_stop, candidate_stop)
+
+    def _execute_sell(base_price: float, is_trailing_stop: bool = False) -> None:
+        nonlocal cash, coin_qty, avg_entry_price, sell_trades, winning_trades, closed_trades
+        nonlocal trailing_stop_exits, highest_since_entry, current_trailing_stop
+        actual_sell_price = max(0.0, base_price * (1.0 - eff_slippage_bps / 10000.0))
+        proceeds = coin_qty * actual_sell_price * fee_factor
+        closed_trades += 1
+        if (actual_sell_price * fee_factor) > avg_entry_price:
+            winning_trades += 1
+        cash += proceeds
+        coin_qty = 0.0
+        avg_entry_price = 0.0
+        sell_trades += 1
+        if is_trailing_stop:
+            trailing_stop_exits += 1
+        highest_since_entry = 0.0
+        current_trailing_stop = 0.0
 
     warmup = MA_LENGTHS[3] if len(closes) > MA_LENGTHS[3] + 1 else 1
     bars_per_month = _BARS_PER_MONTH.get(period, 180)
@@ -305,6 +396,9 @@ def run_backtest(
     prev_equity: float | None = None
 
     for i in range(warmup, len(closes)):
+        open_p = float(opens.iloc[i])
+        high_p = float(highs.iloc[i])
+        low_p = float(lows.iloc[i])
         price = float(closes.iloc[i])
         prev_price = float(closes.iloc[i - 1])
         added_capital = 0.0
@@ -338,22 +432,65 @@ def run_backtest(
         )
         signal = IND.F_Golden_Five_Signal(gf_counts)
 
-        if signal == 1 and cash > MIN_USDT_BALANCE and price > 0:
-            bought_qty = (cash / price) * fee_factor
-            total_cost = (coin_qty * avg_entry_price) + cash
-            coin_qty += bought_qty
-            avg_entry_price = total_cost / coin_qty if coin_qty > 0 else price
-            cash = 0.0
-            buy_trades += 1
-        elif signal == -1 and coin_qty > 0 and price > 0:
-            proceeds = coin_qty * price * fee_factor
-            closed_trades += 1
-            if (price * fee_factor) > avg_entry_price:
-                winning_trades += 1
-            cash += proceeds
-            coin_qty = 0.0
-            avg_entry_price = 0.0
-            sell_trades += 1
+        stopped_out_this_bar = False
+        sold_signal_this_bar = False
+
+        if coin_qty > 0:
+            # Conservative worst-case intrabar ordering: check stop-loss before updating peak high.
+            if eff_trailing_stop_pct > 0 and current_trailing_stop > 0 and low_p <= current_trailing_stop:
+                stop_base_price = min(open_p, current_trailing_stop)
+                _execute_sell(stop_base_price, is_trailing_stop=True)
+                pending_buy = False
+                pending_bars_elapsed = 0
+                stopped_out_this_bar = True
+            elif signal == -1 and price > 0:
+                _execute_sell(price, is_trailing_stop=False)
+                pending_buy = False
+                pending_bars_elapsed = 0
+                sold_signal_this_bar = True
+            elif eff_trailing_stop_pct > 0:
+                highest_since_entry = max(highest_since_entry, high_p)
+                candidate_stop = highest_since_entry * (1.0 - eff_trailing_stop_pct / 100.0)
+                current_trailing_stop = max(current_trailing_stop, candidate_stop)
+
+        if not stopped_out_this_bar and not sold_signal_this_bar and cash > MIN_USDT_BALANCE and price > 0:
+            if pending_buy:
+                if high_p >= buy_trigger and buy_trigger > 0:
+                    fill_base = max(open_p, buy_trigger)
+                    _execute_buy(fill_base)
+                    if signal_ref_price > 0:
+                        entry_improvements_bps.append(
+                            ((signal_ref_price - fill_base) / signal_ref_price) * 10000.0
+                        )
+                    pending_buy = False
+                    pending_bars_elapsed = 0
+                else:
+                    lowest_since_signal = min(lowest_since_signal, low_p)
+                    buy_trigger = min(
+                        buy_trigger,
+                        lowest_since_signal * (1.0 + eff_trailing_buy_pct / 100.0),
+                    )
+                    pending_bars_elapsed += 1
+                    if signal == -1:
+                        pending_buy = False
+                        pending_bars_elapsed = 0
+                    elif pending_bars_elapsed >= eff_entry_delay_bars:
+                        _execute_buy(price)
+                        if signal_ref_price > 0:
+                            entry_improvements_bps.append(
+                                ((signal_ref_price - price) / signal_ref_price) * 10000.0
+                            )
+                        pending_buy = False
+                        pending_bars_elapsed = 0
+            elif signal == 1:
+                if eff_trailing_buy_pct > 0 and eff_entry_delay_bars > 0:
+                    pending_buy = True
+                    pending_bars_elapsed = 0
+                    signal_ref_price = price
+                    lowest_since_signal = price
+                    buy_trigger = price * (1.0 + eff_trailing_buy_pct / 100.0)
+                else:
+                    _execute_buy(price)
 
         equity = cash + (coin_qty * price)
         equity_curve.append(equity)
@@ -390,6 +527,10 @@ def run_backtest(
             periods_per_year = _PERIODS_PER_YEAR.get(period, 2190)
             sharpe_ratio = float((np.mean(returns_arr) / std) * np.sqrt(periods_per_year))
 
+    avg_entry_improvement_bps = (
+        float(np.mean(entry_improvements_bps)) if entry_improvements_bps else 0.0
+    )
+
     return {
         "symbol": symbol,
         "period": period,
@@ -404,6 +545,12 @@ def run_backtest(
         "win_rate_pct": win_rate_pct,
         "max_drawdown_pct": round(float(max_dd), 2),
         "sharpe_ratio": round(sharpe_ratio, 4),
+        "slippage_bps": round(eff_slippage_bps, 4),
+        "trailing_stop_pct": round(eff_trailing_stop_pct, 4),
+        "trailing_buy_pct": round(eff_trailing_buy_pct, 4),
+        "entry_delay_bars": eff_entry_delay_bars,
+        "trailing_stop_exits": trailing_stop_exits,
+        "avg_entry_improvement_bps": round(avg_entry_improvement_bps, 4),
     }
 
 

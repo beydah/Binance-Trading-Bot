@@ -3,8 +3,11 @@ import type {
   DashboardBundle,
   GeminiSignalAssessment,
   LedgerOrderRecord,
+  PortfolioDiversificationSummary,
+  PortfolioVarSnapshot,
   RiskStatusPayload,
   RuntimeStatus,
+  VarMethodMetrics,
 } from "./types";
 
 const DEFAULT_API_BASE = "http://127.0.0.1:8000";
@@ -14,6 +17,161 @@ export function getApiBaseUrl(): string {
   return configured && configured.length > 0 ? configured.replace(/\/+$/, "") : DEFAULT_API_BASE;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function toFiniteNumber(value: unknown, defaultValue: number): number {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : defaultValue;
+  }
+  if (typeof value === "string" && value.trim() !== "") {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : defaultValue;
+  }
+  return defaultValue;
+}
+
+function toNonEmptyString(value: unknown, defaultValue: string): string {
+  return typeof value === "string" && value.trim().length > 0 ? value.trim() : defaultValue;
+}
+
+function mapNumericRecord(
+  raw: unknown,
+  fallback: Record<string, number>
+): Record<string, number> {
+  if (!isRecord(raw)) {
+    return fallback;
+  }
+  const result: Record<string, number> = {};
+  for (const [key, val] of Object.entries(raw)) {
+    const num = toFiniteNumber(val, Number.NaN);
+    if (Number.isFinite(num)) {
+      result[key] = num;
+    }
+  }
+  return Object.keys(result).length > 0 ? result : fallback;
+}
+
+function mapVarMethodMetrics(
+  raw: unknown,
+  fallback: VarMethodMetrics
+): VarMethodMetrics {
+  if (!isRecord(raw)) {
+    return fallback;
+  }
+  return {
+    var_95_pct: toFiniteNumber(raw.var_95_pct, fallback.var_95_pct),
+    var_95_usdt: toFiniteNumber(raw.var_95_usdt, fallback.var_95_usdt),
+    cvar_95_pct: toFiniteNumber(raw.cvar_95_pct, fallback.cvar_95_pct),
+    cvar_95_usdt: toFiniteNumber(raw.cvar_95_usdt, fallback.cvar_95_usdt),
+    var_99_pct: toFiniteNumber(raw.var_99_pct, fallback.var_99_pct),
+    var_99_usdt: toFiniteNumber(raw.var_99_usdt, fallback.var_99_usdt),
+    cvar_99_pct: toFiniteNumber(raw.cvar_99_pct, fallback.cvar_99_pct),
+    cvar_99_usdt: toFiniteNumber(raw.cvar_99_usdt, fallback.cvar_99_usdt),
+  };
+}
+
+function mapDiversification(
+  rawDiv: unknown,
+  rawRoot: Record<string, unknown>,
+  fallback: PortfolioDiversificationSummary
+): PortfolioDiversificationSummary {
+  const div = isRecord(rawDiv) ? rawDiv : {};
+  return {
+    standalone_var_95_pct: toFiniteNumber(
+      div.standalone_var_95_pct ?? rawRoot.standalone_var_95_pct,
+      fallback.standalone_var_95_pct
+    ),
+    standalone_var_95_usdt: toFiniteNumber(
+      div.standalone_var_95_usdt,
+      fallback.standalone_var_95_usdt
+    ),
+    diversified_var_95_pct: toFiniteNumber(
+      div.diversified_var_95_pct ?? rawRoot.diversified_var_95_pct,
+      fallback.diversified_var_95_pct
+    ),
+    diversified_var_95_usdt: toFiniteNumber(
+      div.diversified_var_95_usdt,
+      fallback.diversified_var_95_usdt
+    ),
+    diversification_benefit_pct: toFiniteNumber(
+      div.diversification_benefit_pct ?? rawRoot.diversification_benefit_pct,
+      fallback.diversification_benefit_pct
+    ),
+    diversification_savings_usdt: toFiniteNumber(
+      div.diversification_savings_usdt,
+      fallback.diversification_savings_usdt
+    ),
+  };
+}
+
+function mapCorrelationMatrix(
+  raw: unknown,
+  fallback: Record<string, Record<string, number>>
+): Record<string, Record<string, number>> {
+  if (!isRecord(raw)) {
+    return fallback;
+  }
+  const matrix: Record<string, Record<string, number>> = {};
+  for (const [rowSym, rowVal] of Object.entries(raw)) {
+    if (!isRecord(rowVal)) {
+      continue;
+    }
+    const rowMap: Record<string, number> = {};
+    for (const [colSym, cellVal] of Object.entries(rowVal)) {
+      rowMap[colSym] = toFiniteNumber(cellVal, rowSym === colSym ? 1.0 : 0.0);
+    }
+    if (Object.keys(rowMap).length > 0) {
+      matrix[rowSym] = rowMap;
+    }
+  }
+  return Object.keys(matrix).length > 0 ? matrix : fallback;
+}
+
+/** Map a remote `GET /api/v1/risk/var` payload into a complete `PortfolioVarSnapshot`. */
+export function mapRemotePortfolioVar(
+  raw: unknown,
+  fallback: PortfolioVarSnapshot
+): PortfolioVarSnapshot {
+  if (!isRecord(raw)) {
+    return fallback;
+  }
+
+  const rawSymbols = Array.isArray(raw.symbols)
+    ? raw.symbols
+        .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+        .map((item) => item.trim().toUpperCase())
+    : [];
+
+  return {
+    symbols: rawSymbols.length > 0 ? rawSymbols : fallback.symbols,
+    weights: mapNumericRecord(raw.weights, fallback.weights),
+    portfolio_value_usdt: toFiniteNumber(raw.portfolio_value_usdt, fallback.portfolio_value_usdt),
+    horizon_days: toFiniteNumber(raw.horizon_days, fallback.horizon_days),
+    period: toNonEmptyString(raw.period, fallback.period),
+    lookback_bars: toFiniteNumber(raw.lookback_bars, fallback.lookback_bars),
+    observations: toFiniteNumber(raw.observations, fallback.observations),
+    portfolio_volatility_pct: toFiniteNumber(
+      raw.portfolio_volatility_pct,
+      fallback.portfolio_volatility_pct
+    ),
+    annualized_volatility_pct: toFiniteNumber(
+      raw.annualized_volatility_pct,
+      fallback.annualized_volatility_pct
+    ),
+    parametric: mapVarMethodMetrics(raw.parametric, fallback.parametric),
+    historical: mapVarMethodMetrics(raw.historical, fallback.historical),
+    diversification: mapDiversification(raw.diversification, raw, fallback.diversification),
+    asset_volatilities_pct: mapNumericRecord(
+      raw.asset_volatilities_pct,
+      fallback.asset_volatilities_pct
+    ),
+    correlation_matrix: mapCorrelationMatrix(raw.correlation_matrix, fallback.correlation_matrix),
+    computed_at: toNonEmptyString(raw.computed_at, fallback.computed_at),
+  };
+}
+
 async function fetchJsonWithTimeout<T>(
   url: string,
   init?: RequestInit,
@@ -21,12 +179,14 @@ async function fetchJsonWithTimeout<T>(
 ): Promise<T | null> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const apiKey = process.env.NEXT_PUBLIC_API_KEY?.trim();
   try {
     const res = await fetch(url, {
       ...init,
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
+        ...(apiKey ? { "X-API-Key": apiKey } : {}),
         ...(init?.headers ?? {}),
       },
       cache: "no-store",
@@ -49,7 +209,7 @@ export async function loadDashboardBundle(): Promise<DashboardBundle> {
     return fallback;
   }
 
-  const [riskRes, walletRes, ordersRes] = await Promise.all([
+  const [riskRes, walletRes, ordersRes, portfolioVarRes] = await Promise.all([
     fetchJsonWithTimeout<RiskStatusPayload>(`${apiBaseUrl}/api/v1/risk/status`),
     fetchJsonWithTimeout<{ records: Array<Record<string, unknown>>; total_usdt: number }>(
       `${apiBaseUrl}/api/v1/wallet`
@@ -57,6 +217,7 @@ export async function loadDashboardBundle(): Promise<DashboardBundle> {
     fetchJsonWithTimeout<{ orders: Array<Record<string, unknown>> }>(
       `${apiBaseUrl}/api/v1/ledger/orders?limit=25`
     ),
+    fetchJsonWithTimeout<Record<string, unknown>>(`${apiBaseUrl}/api/v1/risk/var`),
   ]);
 
   const mergedLedger: LedgerOrderRecord[] =
@@ -101,8 +262,44 @@ export async function loadDashboardBundle(): Promise<DashboardBundle> {
       maxDrawdownPct: riskRes ? riskRes.drawdown_pct : fallback.kpis.maxDrawdownPct,
     },
     riskStatus: riskRes ?? fallback.riskStatus,
+    portfolioVar: mapRemotePortfolioVar(portfolioVarRes, fallback.portfolioVar),
     ledgerRecords: mergedLedger,
   };
+}
+
+/** Fetch a live portfolio VaR snapshot for the given symbols and portfolio value. */
+export async function fetchLivePortfolioVar(
+  symbols?: string[],
+  portfolioValueUsdt?: number
+): Promise<PortfolioVarSnapshot | null> {
+  const apiBaseUrl = getApiBaseUrl();
+  const params = new URLSearchParams();
+
+  if (symbols && symbols.length > 0) {
+    for (const sym of symbols) {
+      const normalized = sym.trim().toUpperCase();
+      if (normalized) {
+        params.append("symbols", normalized);
+      }
+    }
+  }
+  if (
+    typeof portfolioValueUsdt === "number" &&
+    Number.isFinite(portfolioValueUsdt) &&
+    portfolioValueUsdt > 0
+  ) {
+    params.set("portfolio_value_usdt", String(portfolioValueUsdt));
+  }
+
+  const query = params.toString();
+  const url = `${apiBaseUrl}/api/v1/risk/var${query ? `?${query}` : ""}`;
+  const raw = await fetchJsonWithTimeout<Record<string, unknown>>(url, undefined, 2500);
+  if (!raw) {
+    return null;
+  }
+
+  const fallback = createInitialDemoBundle(apiBaseUrl).portfolioVar;
+  return mapRemotePortfolioVar(raw, fallback);
 }
 
 export async function requestAiAssessment(

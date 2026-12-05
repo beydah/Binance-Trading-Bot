@@ -54,9 +54,9 @@ See the [Deployment Guide](DEPLOYMENT.md) for full `.env` and Docker details.
 - **Language**: All code, comments, docstrings, commit messages, and documentation must be written **100% in English**.
 - **Python Style**: Follow [PEP 8](https://peps.python.org/pep-0008/) with explicit type annotations for function arguments and return values.
 - **Pure Indicator Math**: Keep `src/core/indicators.py` and `src/trading/optimizer.py` pure Pandas/NumPy—do not introduce native C-extension dependencies (such as TA-Lib) that complicate container builds.
-- **Causal Backtesting**: Any optimizer or backtesting additions must preserve strictly lagged execution (`signal.shift(1)`) so look-ahead bias is prevented.
+- **Causal Backtesting & Smart Execution**: Any optimizer or backtesting additions must preserve strictly lagged execution (`signal.shift(1)`) so look-ahead bias is prevented, maintain backward-compatible defaults (`smart_execution=False`), enforce conservative intrabar trailing stop ordering (`trailing_stop_pct`), preserve descending trailing-buy delay bounds (`trailing_buy_pct`, `entry_delay_bars`), and reject negative `slippage_bps` values (verified in `tests/test_trailing_and_slippage.py`).
 - **Precision Safety**: Quantity and price calculations in `src/core/calculations.py` and `src/services/trading_service.py` must preserve `Decimal` precision and exchange filter compliance (`LOT_SIZE`, `PRICE_FILTER`, `NOTIONAL`).
-- **Observability Hygiene**: Use `src/services/telemetry.py` helpers with low-cardinality route template labels (never raw path parameters) and bounded in-memory span storage.
+- **Observability Hygiene**: Use `src/services/telemetry.py` helpers with low-cardinality route template labels (never raw path parameters) and bounded in-memory span storage. Verify local scraping and dashboards with `docker compose --profile observability up -d` (`prometheus` `:9090` + auto-provisioned `grafana` `:3001`).
 - **Security Hygiene**: Preserve `X-API-Key` / `Bearer` constant-time checks (`secrets.compare_digest`), symbol/timeframe regex validation, `_safe_data_path()` `is_relative_to(DATA_DIR)` traversal checks, and optimizer combination/fold caps. Never hardcode or log `BINANCE_SECRET`, `EXCHANGE_API_SECRET`, `EXCHANGE_PASSPHRASE`, `TELEGRAM_TOKEN`, `GEMINI_API_KEY`, `DATABASE_URL`, or `API_SECRET_KEY`.
 - **Logging**: Use `LOGGER` from `src/utils/logger.py` instead of `print()`.
 - **Next.js / TypeScript**: Keep UI components cleanly typed under `web/src/components/` (`AppSidebar`, `DashboardShell`, `shadcn/ui` Zinc tokens, `<NumberFlow>`), preserve keyless demo fallback behavior in `web/src/lib/api-client.ts`, and verify production compilation with `npm run build` and `npm run lint`.
@@ -67,7 +67,7 @@ See the [Deployment Guide](DEPLOYMENT.md) for full `.env` and Docker details.
 
 ## 4. Running Tests & Verification
 
-Run the complete offline Python test suite (including `tests/test_telemetry.py` for Prometheus/OTel/dependency floors and `tests/test_security_audit.py` for auth boundary, input regex, path traversal, and optimizer DoS cap coverage):
+Run the complete offline Python test suite (including `tests/test_trailing_and_slippage.py` for `slippage_bps`, `smart_execution`, rising ratchet trailing stop-loss, and descending trailing-buy delay contracts; `tests/test_telemetry.py` for Prometheus/OTel/dependency floors; and `tests/test_security_audit.py` for auth boundary, input regex, path traversal, and optimizer DoS cap coverage):
 
 ```bash
 pytest -v tests
@@ -79,10 +79,11 @@ Run static contract tests (canonical 5-file `docs/` structure, link integrity, 2
 python -m pytest -q -m static
 ```
 
-Verify the Next.js 16 Zinc Control Plane lint, audit, and production build checks, plus Python dependency vulnerability scanning (mirroring [`.github/workflows/ci.yml`](/.github/workflows/ci.yml)):
+Verify the Next.js 16 Zinc Control Plane lint, audit, and production build checks, plus Python dependency vulnerability scanning and Bandit SAST (mirroring [`.github/workflows/ci.yml`](/.github/workflows/ci.yml), which optimizes GitHub Free usage via `concurrency`, `paths-ignore` for `docs/**`/`assets/**`/`LICENSE`/`.gitignore`, and `v*` tag / `workflow_dispatch`-gated `docker-ghcr` builds):
 
 ```bash
 pip-audit -r requirements.txt
+bandit -r src -ll -q
 cd web
 npm audit --audit-level=moderate
 npm run lint

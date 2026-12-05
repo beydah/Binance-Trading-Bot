@@ -66,8 +66,9 @@ npm install
 npm run dev
 ```
 
-- Open `http://localhost:3000` to explore the 4-view `shadcn/ui` Zinc Control Plane (`Overview & Signals`, `Walk-Forward Lab`, `Execution & Ledger`, `Risk & Exchanges`) featuring a collapsible `Sidebar`, header `Breadcrumb`, Dark/Light toggle, and `<NumberFlow>` live telemetry KPI strip.
+- Open `http://localhost:3000` to explore the 4-view `shadcn/ui` Zinc Control Plane (`Overview & Signals`, `Walk-Forward Lab`, `Execution & Ledger`, `Risk & Exchanges` via `RiskView`) featuring a collapsible `Sidebar`, header `Breadcrumb`, Dark/Light toggle, and `<NumberFlow>` live telemetry KPI strip.
 - Set `NEXT_PUBLIC_API_URL` (default: `http://127.0.0.1:8000`) if your FastAPI backend listens on a custom host or port.
+- Set `NEXT_PUBLIC_API_KEY` when `API_SECRET_KEY` is enabled so `web/src/lib/api-client.ts` attaches the `X-API-Key` header when bridging live `/api/v1/risk/var` data into `RiskView` (and fetching `/api/v1/status`, `/api/v1/risk/status`, `/api/v1/wallet`, and `/api/v1/ledger/orders`).
 - If the backend is offline or unconfigured, the dashboard cleanly switches to deterministic demo telemetry so every chart and interaction works keylessly.
 - Build for production with `npm run build` and start with `npm run start`.
 
@@ -117,10 +118,19 @@ All configuration fields are validated by Pydantic `BaseSettings` in `src/config
 
 When `METRICS_ENABLED=true`, FastAPI serves Prometheus metrics at `GET /metrics` (protected by `API_SECRET_KEY` when configured, accepting either `X-API-Key` or `Authorization: Bearer <token>`).
 
-### Prebuilt Prometheus & Grafana Assets (`deploy/`)
+### Prebuilt Prometheus & Grafana Assets (`deploy/` & `--profile observability`)
 
-- **Prometheus Scrape Config ([`deploy/prometheus/prometheus.yml`](/deploy/prometheus/prometheus.yml))**: Preconfigured `binance-trading-bot` scrape job targeting `binance-trading-bot:8000` on `/metrics` at a `15s` interval.
-- **Grafana Dashboard ([`deploy/grafana/binance-bot-dashboard.json`](/deploy/grafana/binance-bot-dashboard.json))**: Importable Grafana `10.0+` dashboard bound to `${DS_PROMETHEUS}` covering circuit breaker state, intraday drawdown, 95% portfolio VaR (`bot_portfolio_var_95_pct`), WebSocket active streams/reconnects, HTTP request throughput/latency, order executions, and Gemini AI metrics.
+- **Prometheus Scrape Config ([`deploy/prometheus/prometheus.yml`](/deploy/prometheus/prometheus.yml))**: Preconfigured `binance-trading-bot` scrape job targeting `bot:8000` on `/metrics` at a `15s` interval (`prom/prometheus:v2.55.1` on port `9090`).
+- **Auto-Provisioned Grafana Dashboard ([`deploy/grafana/binance-bot-dashboard.json`](/deploy/grafana/binance-bot-dashboard.json))**: Automatically provisioned into Grafana `11.3.1` (`3001:3000`) via [`deploy/grafana/provisioning/datasources/prometheus.yml`](/deploy/grafana/provisioning/datasources/prometheus.yml) and [`deploy/grafana/provisioning/dashboards/dashboards.yml`](/deploy/grafana/provisioning/dashboards/dashboards.yml), covering circuit breaker state, intraday drawdown, 95% portfolio VaR (`bot_portfolio_var_95_pct`), WebSocket active streams/reconnects, HTTP request throughput/latency, order executions, and Gemini AI metrics.
+
+Start the full local observability stack alongside the bot with one command:
+
+```bash
+docker compose --profile observability up -d
+# Bot API/MCP: http://localhost:8000 | Prometheus: http://localhost:9090 | Grafana: http://localhost:3001
+```
+
+> **Note:** Grafana binds host port `3001` to container port `3000` (`3001:3000`) with sign-ups disabled (`GF_USERS_ALLOW_SIGN_UP=false`). Override `GRAFANA_ADMIN_USER` and `GRAFANA_ADMIN_PASSWORD` in `.env` (defaults to `admin` / `admin`) before exposing `:3001` beyond localhost.
 
 For production HTTPS scraping behind TLS with `API_SECRET_KEY` enabled, use the following job configuration in `prometheus.yml`:
 
@@ -148,13 +158,18 @@ scrape_configs:
 
 ### Option A — Build & Run Locally with Docker Compose
 
-[`docker-compose.yml`](/docker-compose.yml) mounts persistent named volumes `bot_data` (`/app/.data`) and `bot_logs` (`/app/logs`):
+[`docker-compose.yml`](/docker-compose.yml) mounts persistent named volumes `bot_data` (`/app/.data`) and `bot_logs` (`/app/logs`), plus `prometheus_data` and `grafana_data` when the optional `observability` profile is enabled:
 
 ```bash
 cp .env.example .env
 # Populate credentials, API_SECRET_KEY, telemetry, and risk/database variables in .env
 
+# Core bot runtime only:
 docker compose up -d --build
+
+# Or include Prometheus (:9090) and auto-provisioned Grafana (:3001):
+docker compose --profile observability up -d --build
+
 docker compose ps
 curl -fsS http://localhost:8000/health/ready
 ```
@@ -203,11 +218,11 @@ docker run --rm \
 
 ## 7. GitHub Actions CI/CD Pipeline
 
-[`.github/workflows/ci.yml`](/.github/workflows/ci.yml) runs three coordinated jobs on pushes to `main`, `v*` tags, and pull requests targeting `main`:
+[`.github/workflows/ci.yml`](/.github/workflows/ci.yml) is tuned for **GitHub Free** runner efficiency (`concurrency` with `cancel-in-progress: true` grouped by `${{ github.workflow }}-${{ github.head_ref || github.ref }}`, `paths-ignore` skipping `docs/**`, `assets/**`, `LICENSE`, and `.gitignore` on `push` and `pull_request`, and tight job `timeout-minutes` of `10` / `15`) and runs three coordinated jobs on pushes to `main`, `v*` tags, pull requests targeting `main`, and manual `workflow_dispatch`:
 
-1. **`test` (Test & Smoke Check)**: Installs Python 3.12 + `requirements.txt`, runs `pip-audit -r requirements.txt` to enforce zero known Python CVEs, executes `pytest -v tests` (including `test_telemetry.py`, `test_security_audit.py`, and `test_docs_and_deploy.py`), and runs a `TestClient` smoke verification confirming `/health/live`, `/health/ready`, and `mcp_mounted=True`.
-2. **`web-build` (Build Next.js Web Dashboard)**: Sets up Node.js 22 in `web/`, installs dependencies with `npm ci`, runs `npm audit --audit-level=moderate` to gate vulnerable Node packages, and runs `npm run build`.
-3. **`docker-ghcr` (Build & Push GHCR Image)**: Runs after `test` and `web-build` succeed; builds the multi-tag container image (`latest` on `main`, branch/PR/semver/SHA tags), pushes to `ghcr.io/beydah/binance-trading-bot` on non-PR events, and triggers `DOKPLOY_WEBHOOK_URL` (if configured as a repository secret) on pushes to `main`.
+1. **`test` (Test, SAST & Smoke Check)**: Installs Python 3.12 + `requirements.txt` (with `pip` cache), runs `pip-audit -r requirements.txt` to enforce zero known Python CVEs, executes `bandit -r src -ll -q` Python SAST, runs `pytest -v tests` (including `tests/test_trailing_and_slippage.py` validating `slippage_bps` and `smart_execution`, `tests/test_telemetry.py`, `tests/test_security_audit.py`, and `tests/test_docs_and_deploy.py`), and runs a `TestClient` smoke verification confirming `/health/live`, `/health/ready`, and `mcp_mounted=True`.
+2. **`web-build` (Build Next.js Web Dashboard)**: Sets up Node.js 22 in `web/` (with `npm` cache on `web/package-lock.json`), installs dependencies with `npm ci`, runs `npm audit --audit-level=moderate` to gate vulnerable Node packages, and runs `npm run build`.
+3. **`docker-ghcr` (Build & Push GHCR Image)**: Gated to `v*` tags or manual `workflow_dispatch` (`if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'`) after `test` and `web-build` succeed; builds the multi-tag container image (`latest` on `main`, branch/PR/semver/SHA tags), pushes to `ghcr.io/beydah/binance-trading-bot` on non-PR events, and triggers `DOKPLOY_WEBHOOK_URL` (if configured as a repository secret) on pushes to `main`.
 
 ---
 

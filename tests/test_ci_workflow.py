@@ -78,6 +78,7 @@ def test_ci_test_job_runs_pytest_and_smoke_check_without_secrets() -> None:
     assert 'python-version: "3.12"' in text or "python-version: '3.12'" in text
     assert 'cache: "pip"' in text or "cache: 'pip'" in text
     assert "pip install -r requirements.txt" in text
+    assert "bandit -r src -ll -q" in text
     assert "pytest -v tests" in text
     assert "/health/live" in text
     assert "/health/ready" in text
@@ -190,3 +191,71 @@ def test_docker_compose_passes_through_optional_database_url() -> None:
     if parsed is not None:
         bot_env = parsed["services"]["bot"].get("environment", [])
         assert "DATABASE_URL=${DATABASE_URL:-}" in bot_env
+
+
+def test_ci_workflow_free_tier_optimizations_and_bandit_gate() -> None:
+    """ci.yml must configure concurrency, paths-ignore, job timeouts, Bandit SAST, and tag/dispatch GHCR gating."""
+    text = WORKFLOW_PATH.read_text(encoding="utf-8")
+    parsed = _load_yaml_or_fallback(WORKFLOW_PATH)
+
+    assert "cancel-in-progress: true" in text
+    assert "paths-ignore:" in text
+    assert "timeout-minutes: 10" in text
+    assert "timeout-minutes: 15" in text
+    assert "Run Bandit Python SAST" in text
+    assert "bandit -r src -ll -q" in text
+    assert "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'" in text
+
+    if parsed is not None:
+        concurrency = parsed["concurrency"]
+        assert concurrency["group"] == "${{ github.workflow }}-${{ github.head_ref || github.ref }}"
+        assert concurrency["cancel-in-progress"] is True
+
+        triggers = _get_workflow_on(parsed)
+        expected_ignore = ["docs/**", "assets/**", "LICENSE", ".gitignore"]
+        assert triggers["push"]["paths-ignore"] == expected_ignore
+        assert triggers["pull_request"]["paths-ignore"] == expected_ignore
+
+        jobs = parsed["jobs"]
+        assert jobs["test"]["timeout-minutes"] == 10
+        assert jobs["web-build"]["timeout-minutes"] == 10
+        assert jobs["docker-ghcr"]["timeout-minutes"] == 15
+        assert jobs["docker-ghcr"]["if"] == (
+            "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'"
+        )
+
+        bandit_steps = [s for s in jobs["test"]["steps"] if s.get("name") == "Run Bandit Python SAST"]
+        assert len(bandit_steps) == 1
+        assert bandit_steps[0]["run"] == "bandit -r src -ll -q"
+
+
+def test_docker_compose_observability_profile_and_volumes() -> None:
+    """docker-compose.yml must define optional observability profile services and volumes for Prometheus and Grafana."""
+    parsed = _load_yaml_or_fallback(COMPOSE_PATH)
+    assert parsed is not None
+
+    services = parsed["services"]
+    assert "profiles" not in services["bot"]
+
+    prom = services["prometheus"]
+    assert prom["image"] == "prom/prometheus:v2.55.1"
+    assert prom["profiles"] == ["observability"]
+    assert "9090:9090" in prom["ports"]
+    assert "./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro" in prom["volumes"]
+    assert "prometheus_data:/prometheus" in prom["volumes"]
+
+    grafana = services["grafana"]
+    assert grafana["image"] == "grafana/grafana:11.3.1"
+    assert grafana["profiles"] == ["observability"]
+    assert "3001:3000" in grafana["ports"]
+    assert "GF_USERS_ALLOW_SIGN_UP=false" in grafana["environment"]
+    assert "./deploy/grafana/provisioning:/etc/grafana/provisioning:ro" in grafana["volumes"]
+    assert (
+        "./deploy/grafana/binance-bot-dashboard.json:/var/lib/grafana/dashboards/binance-bot-dashboard.json:ro"
+        in grafana["volumes"]
+    )
+    assert "grafana_data:/var/lib/grafana" in grafana["volumes"]
+
+    volumes = parsed["volumes"]
+    for vol_name in ("bot_data", "bot_logs", "prometheus_data", "grafana_data"):
+        assert vol_name in volumes

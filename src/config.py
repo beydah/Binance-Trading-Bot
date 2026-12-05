@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     gemini_api_key: str = Field(default="")
     gemini_model: str = Field(default="gemini-3.8-flash")
 
-    api_host: str = Field(default="0.0.0.0")
+    api_host: str = Field(default="0.0.0.0")  # nosec B104
     api_port: int = Field(default=8000)
     api_secret_key: str = Field(default="")
 

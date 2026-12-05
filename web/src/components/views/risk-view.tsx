@@ -377,6 +377,12 @@ export function RiskView({
             </CardDescription>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <Badge
+              variant={bundle.mode === "live" ? "success" : "outline"}
+              className="font-mono-num"
+            >
+              {bundle.mode === "live" ? "Live /api/v1/risk/var" : "Snapshot Model"}
+            </Badge>
             <Badge variant="outline" className="font-mono-num">
               Vol {portfolioVar.portfolio_volatility_pct.toFixed(2)}% / day
             </Badge>

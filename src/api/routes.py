@@ -125,6 +125,7 @@ def _call_walk_forward_optimization(
     out_of_sample_bars: int,
     initial_capital: float,
     param_grid: dict[str, list[int]] | None = None,
+    execution_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Invoke `run_walk_forward_optimization` supporting `symbol` or `coin` first arg."""
     fn = opt_mod.run_walk_forward_optimization
@@ -142,6 +143,11 @@ def _call_walk_forward_optimization(
     has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
     if param_grid is not None and ("param_grid" in params or has_var_kw):
         kwargs["param_grid"] = param_grid
+
+    if execution_kwargs:
+        for key, value in execution_kwargs.items():
+            if key in params or has_var_kw:
+                kwargs[key] = value
 
     if "symbol" in params or has_var_kw or not params:
         kwargs = {"symbol": symbol, **kwargs}
@@ -240,6 +246,11 @@ class BacktestRequest(BaseModel):
     period: str = Field(default="4h", min_length=1, description="Candlestick timeframe")
     initial_capital: float = Field(default=1000.0, gt=0, description="Starting capital in USDT")
     monthly_addition: float = Field(default=100.0, ge=0, description="Monthly DCA contribution in USDT")
+    slippage_bps: float = Field(default=0.0, ge=0.0, description="Simulated execution slippage in basis points")
+    trailing_stop_pct: float | None = Field(default=None, ge=0.0, description="Optional trailing stop-loss percentage")
+    trailing_buy_pct: float | None = Field(default=None, ge=0.0, description="Optional trailing-buy rebound percentage")
+    entry_delay_bars: int = Field(default=3, ge=0, description="Maximum bars to wait in trailing-buy entry delay")
+    smart_execution: bool = Field(default=False, description="Apply recommended trailing stop/buy defaults when unset")
 
 
 class BacktestOptimizeRequest(BaseModel):
@@ -259,6 +270,11 @@ class BacktestOptimizeRequest(BaseModel):
         ge=1,
         description="Optional walk-forward fold limit (capped at 10)",
     )
+    slippage_bps: float = Field(default=0.0, ge=0.0, description="Simulated execution slippage in basis points")
+    trailing_stop_pct: float | None = Field(default=None, ge=0.0, description="Optional trailing stop-loss percentage")
+    trailing_buy_pct: float | None = Field(default=None, ge=0.0, description="Optional trailing-buy rebound percentage")
+    entry_delay_bars: int = Field(default=3, ge=0, description="Maximum bars to wait in trailing-buy entry delay")
+    smart_execution: bool = Field(default=False, description="Apply recommended trailing stop/buy defaults when unset")
 
 
 class BacktestResponse(BaseModel):
@@ -279,6 +295,12 @@ class BacktestResponse(BaseModel):
     win_rate_pct: float
     max_drawdown_pct: float
     sharpe_ratio: float
+    slippage_bps: float | None = None
+    trailing_stop_pct: float | None = None
+    trailing_buy_pct: float | None = None
+    entry_delay_bars: int | None = None
+    trailing_stop_exits: int | None = None
+    avg_entry_improvement_bps: float | None = None
 
 
 class WalletResponse(BaseModel):
@@ -510,12 +532,23 @@ def run_coin_backtest(payload: BacktestRequest) -> BacktestResponse:
     """Run a vectorized Golden Five strategy backtest for `payload.symbol`."""
     clean_symbol = validate_symbol(payload.symbol)
     clean_period = validate_timeframe(payload.period)
+    extra_kwargs: dict[str, Any] = {}
+    for field_name in (
+        "slippage_bps",
+        "trailing_stop_pct",
+        "trailing_buy_pct",
+        "entry_delay_bars",
+        "smart_execution",
+    ):
+        if field_name in payload.model_fields_set:
+            extra_kwargs[field_name] = getattr(payload, field_name)
     try:
         result = strategy.run_backtest(
             coin=clean_symbol,
             period=clean_period,
             initial_capital=payload.initial_capital,
             monthly_addition=payload.monthly_addition,
+            **extra_kwargs,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
@@ -901,6 +934,17 @@ def optimize_backtest(payload: BacktestOptimizeRequest) -> dict[str, Any]:
                 detail="Parameter grid exceeds maximum 64 combinations per request.",
             )
 
+    extra_kwargs: dict[str, Any] = {}
+    for field_name in (
+        "slippage_bps",
+        "trailing_stop_pct",
+        "trailing_buy_pct",
+        "entry_delay_bars",
+        "smart_execution",
+    ):
+        if field_name in payload.model_fields_set:
+            extra_kwargs[field_name] = getattr(payload, field_name)
+
     opt_mod = _get_optimizer_module()
     try:
         result = _call_walk_forward_optimization(
@@ -911,6 +955,7 @@ def optimize_backtest(payload: BacktestOptimizeRequest) -> dict[str, Any]:
             out_of_sample_bars=payload.out_of_sample_bars,
             initial_capital=payload.initial_capital,
             param_grid=payload.param_grid,
+            execution_kwargs=extra_kwargs or None,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc

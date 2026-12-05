@@ -34,6 +34,7 @@ REQUIRED_MIN_VERSIONS: dict[str, tuple[int, ...]] = {
     "prometheus-client": (0, 21, 0),
     "opentelemetry-api": (1, 30, 0),
     "opentelemetry-sdk": (1, 30, 0),
+    "bandit": (1, 7, 9),
 }
 
 _DEP_SPEC_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*>=\s*([0-9]+(?:\.[0-9]+)*)")
@@ -237,7 +238,7 @@ def test_requirements_and_pyproject_metadata_and_version_floors() -> None:
 
     pyproject_data = tomllib.loads(PYPROJECT_PATH.read_text(encoding="utf-8"))
     project = pyproject_data["project"]
-    assert project["version"] == "0.5.0"
+    assert project["version"] == "0.6.0"
     assert project["readme"] == "docs/README.md"
 
     pyproject_lines = list(project["dependencies"]) + list(

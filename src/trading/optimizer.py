@@ -208,8 +208,12 @@ def _simulate_strategy_window(
     period: str,
     initial_capital: float,
     eval_start: int = 0,
+    slippage_bps: float = 0.0,
 ) -> dict[str, Any]:
     """Simulate a long-only strategy using strictly lagged `signal.shift(1)` positions."""
+    if slippage_bps < 0:
+        raise ValueError("slippage_bps must be non-negative")
+
     buy_cond = ((fast_series > slow_series) & (rsi_series < rsi_sell)) | (rsi_series <= rsi_buy)
     sell_cond = ((fast_series < slow_series) & (rsi_series > rsi_buy)) | (rsi_series >= rsi_sell)
 
@@ -224,6 +228,7 @@ def _simulate_strategy_window(
 
     asset_returns = closes.pct_change().fillna(0.0)
     fee_rate = max(0.0, 1.0 - float(BINANCE_COMISSION_RATE))
+    trade_cost_rate = fee_rate + (float(slippage_bps) / 10000.0)
     trades_mask = executed_pos.diff().fillna(0.0).abs()
 
     pos_slice = executed_pos.iloc[eval_start:].to_numpy(dtype="float64", copy=True)
@@ -249,7 +254,7 @@ def _simulate_strategy_window(
         trade_slice[0] = 0.0
         ret_slice[0] = 0.0
 
-    strat_returns = (pos_slice * ret_slice) - (trade_slice * fee_rate)
+    strat_returns = (pos_slice * ret_slice) - (trade_slice * trade_cost_rate)
     strat_returns = np.clip(strat_returns, -0.9999, None)
 
     equity_series = float(initial_capital) * np.cumprod(1.0 + strat_returns)
@@ -264,11 +269,15 @@ def _simulate_strategy_window(
     }
 
 
+_simulate_strategy = _simulate_strategy_window
+
+
 def optimize_parameter_grid(
     candles_df: pd.DataFrame,
     period: str = "4h",
     param_grid: dict[str, list[int]] | None = None,
     initial_capital: float = 1000.0,
+    slippage_bps: float = 0.0,
 ) -> dict[str, Any]:
     """Sweep MA/RSI grid with `fast_ma < slow_ma` and `signal.shift(1)` ranked by Sharpe Ratio."""
     grid = dict(DEFAULT_PARAM_GRID)
@@ -319,6 +328,7 @@ def optimize_parameter_grid(
             period=period,
             initial_capital=initial_capital,
             eval_start=0,
+            slippage_bps=slippage_bps,
         )
         candidates.append(
             {
@@ -405,8 +415,15 @@ def run_walk_forward_optimization(
     in_sample_bars: int = 160,
     out_of_sample_bars: int = 60,
     initial_capital: float = 1000.0,
+    slippage_bps: float = 0.0,
+    trailing_stop_pct: float | None = None,
+    trailing_buy_pct: float | None = None,
+    entry_delay_bars: int = 3,
+    smart_execution: bool = False,
 ) -> dict[str, Any]:
     """Run rolling In-Sample grid optimization with blind Out-Of-Sample validation."""
+    if slippage_bps < 0:
+        raise ValueError("slippage_bps must be non-negative")
     base_coin, symbol = _normalize_symbol(coin)
     required_bars = max(360, int(in_sample_bars) + int(out_of_sample_bars) * 3)
 
@@ -471,6 +488,7 @@ def run_walk_forward_optimization(
             period=period,
             param_grid=effective_grid,
             initial_capital=current_equity,
+            slippage_bps=slippage_bps,
         )
         chosen = is_result["best_params"]
 
@@ -492,6 +510,7 @@ def run_walk_forward_optimization(
             period=period,
             initial_capital=current_equity,
             eval_start=oos_offset,
+            slippage_bps=slippage_bps,
         )
 
         fold_end_equity = float(oos_sim["final_equity"])
@@ -549,6 +568,7 @@ def run_walk_forward_optimization(
         "in_sample_bars": int(in_sample_bars),
         "out_of_sample_bars": int(out_of_sample_bars),
         "initial_capital": round(float(initial_capital), 2),
+        "slippage_bps": round(float(slippage_bps), 4),
         "oos_final_equity": overall["final_equity"],
         "oos_roi_pct": overall["roi_pct"],
         "oos_sharpe_ratio": overall["sharpe_ratio"],

@@ -194,7 +194,7 @@ def test_docs_readme_contains_required_showcase_sections() -> None:
     assert not missing_sections, f"Missing required docs/README.md sections: {missing_sections}"
 
     required_snippets = [
-        "https://raw.githubusercontent.com/beydah/asset/main/banner/binance-trading-bot-upper.png",
+        "# Binance Trading Bot",
         "https://github.com/beydah/Binance-Trading-Bot/actions/workflows/ci.yml/badge.svg",
         "https://img.shields.io/badge/GHCR-ghcr.io%2Fbeydah%2Fbinance--trading--bot-2496ED",
         "](/LICENSE)",
@@ -211,6 +211,10 @@ def test_docs_readme_contains_required_showcase_sections() -> None:
     ]
     for snippet in required_snippets:
         assert snippet in text, f"Missing required snippet in docs/README.md: {snippet}"
+
+    assert "beydah/asset" not in text, "External banner host reference must be removed from docs/README.md"
+    assert "binance-trading-bot-upper.png" not in text, "External banner image must be removed from docs/README.md"
+    assert text.lstrip().startswith('<div align="center">\n\n# Binance Trading Bot')
 
     if SHOWCASE_DIR.exists():
         assert SHOWCASE_DIR.is_dir()
@@ -286,6 +290,15 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "deploy/grafana/binance-bot-dashboard.json",
         "deploy/prometheus/prometheus.yml",
         "calculate_portfolio_var",
+        "trailing_stop_pct",
+        "trailing_buy_pct",
+        "entry_delay_bars",
+        "smart_execution",
+        "slippage_bps",
+        "NEXT_PUBLIC_API_KEY",
+        "RiskView",
+        "docker compose --profile observability up -d",
+        "tests/test_trailing_and_slippage.py",
     ):
         assert keyword in readme_doc, f"Missing {keyword} in docs/README.md"
 
@@ -309,6 +322,15 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "websockets.asyncio.client.connect",
         "deploy/grafana/binance-bot-dashboard.json",
         "deploy/prometheus/prometheus.yml",
+        "trailing_stop_pct",
+        "trailing_buy_pct",
+        "entry_delay_bars",
+        "smart_execution",
+        "slippage_bps",
+        "NEXT_PUBLIC_API_KEY",
+        "RiskView",
+        "docker compose --profile observability up -d",
+        "tests/test_trailing_and_slippage.py",
     ):
         assert keyword in arch_doc, f"Missing {keyword} in docs/ARCHITECTURE.md"
 
@@ -329,6 +351,20 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "scrape_configs",
         "deploy/grafana/binance-bot-dashboard.json",
         "deploy/prometheus/prometheus.yml",
+        "NEXT_PUBLIC_API_KEY",
+        "RiskView",
+        "docker compose --profile observability up -d",
+        ":9090",
+        ":3001",
+        "3001:3000",
+        "concurrency",
+        "paths-ignore",
+        "workflow_dispatch",
+        "docker-ghcr",
+        "bandit -r src -ll -q",
+        "tests/test_trailing_and_slippage.py",
+        "slippage_bps",
+        "smart_execution",
     ):
         assert keyword in deploy_doc, f"Missing {keyword} in docs/DEPLOYMENT.md"
 
@@ -337,6 +373,15 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "pytest -v tests",
         "test_telemetry.py",
         "test_security_audit.py",
+        "tests/test_trailing_and_slippage.py",
+        "slippage_bps",
+        "smart_execution",
+        "docker compose --profile observability up -d",
+        "bandit -r src -ll -q",
+        "concurrency",
+        "paths-ignore",
+        "workflow_dispatch",
+        "docker-ghcr",
         "scripts/capture_showcase.py",
         "npm run build",
         "/LICENSE",
@@ -361,6 +406,17 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "pytest>=9.0.3",
         "pip-audit",
         "npm audit",
+        "bandit -r src -ll -q",
+        "concurrency",
+        "paths-ignore",
+        "workflow_dispatch",
+        "docker-ghcr",
+        "tests/test_trailing_and_slippage.py",
+        "slippage_bps",
+        "smart_execution",
+        "NEXT_PUBLIC_API_KEY",
+        "RiskView",
+        "docker compose --profile observability up -d",
         "asyncio_default_fixture_loop_scope",
     ):
         assert keyword in sec_doc, f"Missing {keyword} in docs/SECURITY.md"
@@ -400,7 +456,7 @@ def test_dockerfile_contract() -> None:
 
 
 def test_docker_compose_contract() -> None:
-    """docker-compose.yml must define Dokploy-ready service, healthcheck, and persistent volumes."""
+    """docker-compose.yml must define Dokploy-ready service, observability profile (prometheus & grafana), healthcheck, and volumes."""
     assert COMPOSE_PATH.is_file(), "docker-compose.yml is missing"
     content = COMPOSE_PATH.read_text(encoding="utf-8")
 
@@ -414,6 +470,28 @@ def test_docker_compose_contract() -> None:
     assert "bot_logs:/app/logs" in content
     assert "bot_data:" in content
     assert "bot_logs:" in content
+
+    # Observability profile services: prometheus (:9090) and grafana (3001:3000)
+    assert "prometheus:" in content
+    assert "grafana:" in content
+    assert 'profiles: ["observability"]' in content or "observability" in content
+    assert "9090:9090" in content
+    assert "3001:3000" in content
+
+    try:
+        import yaml  # type: ignore[import-untyped]
+    except ImportError:
+        yaml = None
+
+    if yaml is not None:
+        parsed = yaml.safe_load(content)
+        services = parsed["services"]
+        assert "prometheus" in services
+        assert "grafana" in services
+        assert services["prometheus"]["profiles"] == ["observability"]
+        assert "9090:9090" in services["prometheus"]["ports"]
+        assert services["grafana"]["profiles"] == ["observability"]
+        assert "3001:3000" in services["grafana"]["ports"]
 
 
 def test_dockerignore_contract() -> None:

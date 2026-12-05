@@ -59,6 +59,7 @@ def _call_walk_forward_optimization(
     in_sample_bars: int,
     out_of_sample_bars: int,
     initial_capital: float,
+    execution_kwargs: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Invoke `run_walk_forward_optimization` supporting `symbol` or `coin` first arg."""
     fn = opt_mod.run_walk_forward_optimization
@@ -74,6 +75,11 @@ def _call_walk_forward_optimization(
         params = {}
 
     has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if execution_kwargs:
+        for key, value in execution_kwargs.items():
+            if key in params or has_var_kw:
+                kwargs[key] = value
+
     if "symbol" in params or has_var_kw or not params:
         kwargs = {"symbol": symbol, **kwargs}
     elif "coin" in params:
@@ -143,13 +149,30 @@ def run_strategy_backtest(
     period: str = "4h",
     initial_capital: float = 1000.0,
     monthly_addition: float = 100.0,
+    slippage_bps: float = 0.0,
+    trailing_stop_pct: float | None = None,
+    trailing_buy_pct: float | None = None,
+    entry_delay_bars: int = 3,
+    smart_execution: bool = False,
 ) -> dict[str, Any]:
     """Run the Golden Five DCA strategy backtest on historical candles for a symbol."""
+    extra_kwargs: dict[str, Any] = {}
+    if slippage_bps != 0.0:
+        extra_kwargs["slippage_bps"] = slippage_bps
+    if trailing_stop_pct is not None:
+        extra_kwargs["trailing_stop_pct"] = trailing_stop_pct
+    if trailing_buy_pct is not None:
+        extra_kwargs["trailing_buy_pct"] = trailing_buy_pct
+    if entry_delay_bars != 3:
+        extra_kwargs["entry_delay_bars"] = entry_delay_bars
+    if smart_execution:
+        extra_kwargs["smart_execution"] = smart_execution
     return strategy.run_backtest(
         coin=symbol,
         period=period,
         initial_capital=initial_capital,
         monthly_addition=monthly_addition,
+        **extra_kwargs,
     )
 
 
@@ -416,9 +439,25 @@ def optimize_strategy_parameters(
     in_sample_bars: int = 160,
     out_of_sample_bars: int = 60,
     initial_capital: float = 1000.0,
+    slippage_bps: float = 0.0,
+    trailing_stop_pct: float | None = None,
+    trailing_buy_pct: float | None = None,
+    entry_delay_bars: int = 3,
+    smart_execution: bool = False,
 ) -> dict[str, Any]:
     """Run walk-forward Golden Five parameter optimization across historical candles."""
     opt_mod = _get_optimizer_module()
+    extra_kwargs: dict[str, Any] = {}
+    if slippage_bps != 0.0:
+        extra_kwargs["slippage_bps"] = slippage_bps
+    if trailing_stop_pct is not None:
+        extra_kwargs["trailing_stop_pct"] = trailing_stop_pct
+    if trailing_buy_pct is not None:
+        extra_kwargs["trailing_buy_pct"] = trailing_buy_pct
+    if entry_delay_bars != 3:
+        extra_kwargs["entry_delay_bars"] = entry_delay_bars
+    if smart_execution:
+        extra_kwargs["smart_execution"] = smart_execution
     return _call_walk_forward_optimization(
         opt_mod,
         symbol=symbol,
@@ -426,6 +465,7 @@ def optimize_strategy_parameters(
         in_sample_bars=in_sample_bars,
         out_of_sample_bars=out_of_sample_bars,
         initial_capital=initial_capital,
+        execution_kwargs=extra_kwargs or None,
     )
 
 
