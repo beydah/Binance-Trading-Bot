@@ -1,34 +1,36 @@
 # System Architecture, Strategy Engine & API/MCP Reference
 
-This document consolidates the core architecture, quantitative trading algorithms, **Walk-Forward Parameter Optimizer**, **CCXT 5-Exchange Adapter**, **SQLAlchemy 2.0 PnL Ledger**, **Real-Time WebSocket Streams**, **Telegram ChatOps Usage Guide**, and the complete **24-route REST API + 15-tool MCP Reference** for **Binance Trading Bot**.
+This document consolidates the core architecture, quantitative trading algorithms, **Walk-Forward Parameter Optimizer**, **CCXT 5-Exchange Adapter**, **SQLAlchemy 2.0 PnL Ledger**, **Real-Time WebSocket Streams**, **Prometheus & OpenTelemetry Observability Pipeline**, **Telegram ChatOps Usage Guide**, and the complete **25-route REST API + 16-tool MCP Reference** for **Binance Trading Bot**.
 
 ---
 
 ## 1. System Architecture
 
-The platform separates interactive interfaces, HTTP/MCP control transport, deterministic quantitative strategy + risk management, and exchange/database adapters:
+The platform separates interactive interfaces, an authenticated HTTP/MCP transport boundary, deterministic quantitative strategy + risk management, observability instrumentation, and exchange/database adapters:
 
 ```mermaid
 flowchart TB
     subgraph Surfaces["User & Agent Surfaces"]
-        WebUI["Next.js 16 Quant Desk (web/)<br/>Overview · Optimizer · Ledger · Risk"]
+        WebUI["Next.js 16 Zinc Control Plane (web/)<br/>Sidebar · Breadcrumb · NumberFlow · 4 Views"]
         TG["Telegram ChatOps<br/>(TELEGRAM_USER_ID gated)"]
         MCP["MCP Clients (Claude Desktop / Cursor)<br/>stdio or Streamable HTTP /mcp"]
-        REST["External Automation / curl<br/>(X-API-Key header)"]
+        REST["Automation & Prometheus Scraper<br/>(X-API-Key / Bearer header)"]
     end
 
-    subgraph ControlPlane["FastAPI & Runtime Orchestrator (src/main.py)"]
-        FastAPI["FastAPI Control Plane (src/api/app.py)<br/>24 /api/v1/* routes + /health/live + /health/ready"]
-        MCPServer["Official 15-Tool MCP Server<br/>(src/mcp/server.py)"]
+    subgraph ControlPlane["Authenticated Control Plane & Runtime Orchestrator (src/main.py)"]
+        AuthBoundary["ASGI Auth Boundary (src/api/app.py & routes.py)<br/>Constant-time secrets.compare_digest on /mcp, /metrics, /api/v1/*"]
+        FastAPI["FastAPI Control Plane<br/>25 /api/v1/* routes + /metrics + /health/{live,ready}"]
+        MCPServer["Official 16-Tool MCP Server<br/>(src/mcp/server.py)"]
         BotLoop["Telegram Handlers & Scheduler<br/>(src/bot/main.py)"]
     end
 
-    subgraph Quantitative["Strategy, Optimization, Risk & AI"]
+    subgraph Quantitative["Strategy, Optimization, Risk, AI & Telemetry"]
         Indicators["Pure Pandas/NumPy Golden-Five<br/>(src/core/indicators.py)"]
         Strategy["Multi-Timeframe Strategy & DCA Backtester<br/>(src/trading/strategy.py)"]
         Optimizer["Walk-Forward Grid Optimizer<br/>(src/trading/optimizer.py)"]
         RiskMgr["Risk Guard & Circuit Breaker<br/>(src/trading/risk_manager.py)"]
         Gemini["Gemini 3.8 Flash JSON Risk Engine<br/>(src/ai/gemini_service.py)"]
+        Telemetry["Observability Pipeline<br/>(src/services/telemetry.py: Prometheus + OTel)"]
     end
 
     subgraph Infrastructure["Exchanges, Streams & Persistence"]
@@ -36,13 +38,16 @@ flowchart TB
         CCXT["CCXT 5-Exchange Adapter<br/>(src/services/exchange_adapter.py)"]
         Streams["RealtimeStreamManager Watchdog<br/>(src/services/websocket_service.py)"]
         Ledger["SQLAlchemy 2.0 Ledger<br/>(SQLite WAL / PostgreSQL)"]
-        CSV["Thread-Safe CSV & Watchlist Store<br/>(.data/ & logs/bot.log)"]
+        CSV["Path-Safe CSV & Watchlist Store<br/>(.data/ is_relative_to guard & logs/bot.log)"]
     end
 
-    WebUI --> FastAPI
-    REST --> FastAPI
-    MCP --> MCPServer
+    WebUI --> AuthBoundary
+    REST --> AuthBoundary
+    MCP --> AuthBoundary
     TG --> BotLoop
+
+    AuthBoundary --> FastAPI
+    AuthBoundary --> MCPServer
 
     FastAPI --> Strategy
     FastAPI --> Optimizer
@@ -51,6 +56,7 @@ flowchart TB
     FastAPI --> Streams
     FastAPI --> Ledger
     FastAPI --> CCXT
+    FastAPI --> Telemetry
 
     MCPServer --> Strategy
     MCPServer --> Optimizer
@@ -59,17 +65,21 @@ flowchart TB
     MCPServer --> Streams
     MCPServer --> Ledger
     MCPServer --> CCXT
+    MCPServer --> Telemetry
 
     BotLoop --> Strategy
     Strategy --> Indicators
     Strategy --> RiskMgr
     Optimizer --> Indicators
     Strategy --> BinanceSvc
+    Strategy --> Telemetry
     BinanceSvc --> Streams
     Streams --> Ledger
+    Streams --> Telemetry
     Strategy --> Ledger
     Strategy --> CSV
     RiskMgr --> Ledger
+    RiskMgr --> Telemetry
 ```
 
 ---
@@ -112,6 +122,7 @@ The walk-forward engine (`src/trading/optimizer.py`) eliminates curve-fitting an
   - Pre-warms causal indicators across `[is_start : oos_end]` and evaluates exclusively on blind Out-of-Sample bars `[is_end : oos_end]`.
   - Produces `parameter_stability_score` (`[0.0, 1.0]`, measuring cross-fold dispersion of chosen parameters), `recommended_params`, per-fold metrics, and a stitched `oos_equity_curve`.
 - **Keyless Synthetic Fallback**: When exchange data is unavailable (`BINANCE_KEY` unset or offline showcase), `generate_synthetic_candles()` produces deterministic multi-frequency sinusoidal + stochastic OHLCV candles (`data_source: "synthetic_demo"`).
+- **API DoS Guardrails**: `POST /api/v1/backtest/optimize` rejects custom `param_grid` payloads exceeding **64 combinations** or implied/requested **10 folds** with HTTP `422`.
 
 ---
 
@@ -159,7 +170,7 @@ Inspect state via `GET /api/v1/risk/status` (or MCP `get_risk_status`) and reset
 
 ---
 
-## 6. Real-Time WebSocket Streams & SQLAlchemy 2.0 PnL Ledger
+## 6. Real-Time WebSocket Streams, SQLAlchemy 2.0 Ledger & Observability Pipeline
 
 ### WebSocket Stream Modes (`src/services/websocket_service.py`)
 
@@ -169,7 +180,7 @@ Inspect state via `GET /api/v1/risk/status` (or MCP `get_risk_status`) and reset
 | `public` | Started without API keys or `include_user_stream=false` | Subscribes to `<symbol>@kline_<interval>` streams and populates the live price cache |
 | `authenticated` | Started with `BINANCE_KEY`/`BINANCE_SECRET` and `include_user_stream=true` | Subscribes to klines **plus** user-data stream (`outboundAccountPosition` & `executionReport` auto-recorded to the PnL ledger on `FILLED` orders) |
 
-If no message arrives within `WS_STALE_TIMEOUT_SECONDS` (default `90`), `check_watchdog()` restarts streams automatically and increments `reconnect_count`.
+If no message arrives within `WS_STALE_TIMEOUT_SECONDS` (default `90`), `check_watchdog()` restarts streams automatically and increments `reconnect_count` (and `bot_ws_reconnects_total`).
 
 ### SQLAlchemy 2.0 Ledger (`src/data/database.py`, `src/data/ledger.py`)
 
@@ -179,7 +190,26 @@ If no message arrives within `WS_STALE_TIMEOUT_SECONDS` (default `90`), `check_w
   - `positions` — Weighted-average cost basis, open quantity, realized PnL, and cumulative fees per symbol.
   - `realized_pnl` — Closed-trade gross/net PnL and return % emitted on `FILLED` sell executions.
   - `daily_equity` — UTC daily starting/peak/current equity and circuit-breaker status.
-- **CSV Mirror Files (`.data/` & `logs/`)**: `coinlist.txt`, `favoritelist.csv`, `trades.csv`, `wallet.csv`, `wallet_changes.csv`, `<COIN>_<PERIOD>.csv`, and `logs/bot.log`.
+- **CSV Mirror Files (`.data/` & `logs/`)**: `coinlist.txt`, `favoritelist.csv`, `trades.csv`, `wallet.csv`, `wallet_changes.csv`, `<COIN>_<PERIOD>.csv`, and `logs/bot.log` (all `.data/` file writes pass through `_safe_data_path()` enforcing `is_relative_to(DATA_DIR)`).
+
+### Observability Pipeline (`src/services/telemetry.py`)
+
+`src/services/telemetry.py` unifies Prometheus metrics and OpenTelemetry distributed tracing without requiring an external collector for local or CI execution:
+
+- **Prometheus Registry (`TELEMETRY_REGISTRY`)**:
+  - `bot_http_requests_total` (`method`, `route`, `status_code`) & `bot_http_request_duration_seconds` (`method`, `route`) — recorded by `record_http_telemetry` ASGI middleware using normalized route templates (`request.scope["route"].path` or `"unmatched"`) to guarantee low label cardinality.
+  - `bot_order_executions_total` (`symbol`, `side`, `order_type`, `status`) & `bot_order_latency_seconds` (`order_type`).
+  - `bot_ws_reconnects_total` (`stream_type`) & `bot_ws_active_streams` (`stream_type`).
+  - `bot_daily_drawdown_pct` & `bot_circuit_breaker_tripped`.
+  - `bot_gemini_requests_total` (`model`, `outcome`) & `bot_gemini_latency_seconds` (`model`).
+- **Exposition & Snapshot Endpoints**:
+  - `GET /metrics` returns Prometheus exposition format (`CONTENT_TYPE_LATEST`) via `render_prometheus_metrics()`, or HTTP `404` when `METRICS_ENABLED=false`.
+  - `GET /api/v1/telemetry` and MCP `get_telemetry_summary` return `get_telemetry_snapshot()`, serializing metric families and recent spans.
+- **OpenTelemetry `TracerProvider` & `BoundedInMemorySpanExporter`**:
+  - Configures `Resource({"service.name": OTEL_SERVICE_NAME})` (default `binance-trading-bot`).
+  - When `OTEL_EXPORTER_OTLP_ENDPOINT` is unset, attaches `SimpleSpanProcessor(BoundedInMemorySpanExporter(max_spans=256))`, capping memory usage deterministically.
+  - When `OTEL_EXPORTER_OTLP_ENDPOINT` is set, attempts to load `OTLPSpanExporter` (HTTP or gRPC) with `BatchSpanProcessor`; if `opentelemetry-exporter-otlp` is not installed, logs a warning and falls back gracefully to `BoundedInMemorySpanExporter`.
+  - Wrap critical operations with `trace_operation(name, attributes)` to capture trace/span IDs, duration, status, and recorded exceptions.
 
 ---
 
@@ -204,38 +234,43 @@ When running in `bot` or `all` mode with `ENABLE_SCHEDULER=true`, the background
 
 ---
 
-## 8. Complete REST API Reference (`/api/v1`)
+## 8. Complete REST API Reference (`/api/v1`) & Auth Boundary
 
-When `API_SECRET_KEY` is non-empty in `.env`, protected routes require:
+When `API_SECRET_KEY` is non-empty in `.env`, the ASGI security boundary protects **`/mcp` (and `/mcp/*`), `/metrics`, and all 25 `/api/v1/*` routes** using constant-time `secrets.compare_digest` comparison:
 
 ```http
 X-API-Key: your_api_secret_key_here
 ```
 
-- Invalid or missing headers return `401 Unauthorized` (validated with `hmac.compare_digest`).
-- Leaving `API_SECRET_KEY` empty allows keyless local testing via `/docs` and the Next.js Quant Desk UI.
-- Health probes (`/health/live`, `/health/ready`) are always unauthenticated.
+`Authorization: Bearer your_api_secret_key_here` is also accepted by both `enforce_mcp_auth` (`src/api/app.py`) and `verify_api_key` (`src/api/routes.py`).
 
-### Health & MCP Mount Endpoints
+- Missing or invalid credentials return `401 Unauthorized`.
+- Leaving `API_SECRET_KEY` empty allows keyless local testing via `/docs` and the Next.js Zinc Control Plane.
+- Health probes (`/health/live`, `/health/ready`) are always unauthenticated.
+- CORS origins are parsed from `CORS_ALLOWED_ORIGINS` (default `http://localhost:3000,http://127.0.0.1:3000`); specifying `*` disables `allow_credentials`.
+
+### Health, Metrics & MCP Mount Endpoints
 
 | Method | Path | Auth | Expected Status | Purpose |
 | :--- | :--- | :--- | :--- | :--- |
 | `GET` | `/health/live` | None | `200 OK` | Confirms ASGI event loop responsiveness |
 | `GET` | `/health/ready` | None | `200 OK` / `503` | Verifies `DATA_DIR` writability and reports `mcp_mounted` |
-| `POST` | `/mcp` | `X-API-Key` (when set) | `200 OK` | Official MCP Streamable HTTP endpoint |
+| `GET` | `/metrics` | `X-API-Key` / `Bearer` (when set) | `200 OK` / `404` | Prometheus metrics exposition (`404` if `METRICS_ENABLED=false`) |
+| `POST` | `/mcp` | `X-API-Key` / `Bearer` (when set) | `200 OK` | Official MCP Streamable HTTP endpoint (`enforce_mcp_auth` ASGI middleware) |
 
-### All 24 `/api/v1` Routes
+### All 25 `/api/v1` Routes
 
 | Method | Endpoint | Auth | Description |
 | :--- | :--- | :--- | :--- |
-| `GET` | `/api/v1/status` | Open | Runtime state (`is_trading`, `binance_configured`, `testnet`, `gemini_configured`, `mcp_mounted`) |
+| `GET` | `/api/v1/status` | `X-API-Key` | Runtime state (`is_trading`, `binance_configured`, `testnet`, `gemini_configured`, `mcp_mounted`) |
+| `GET` | `/api/v1/telemetry` | `X-API-Key` | JSON snapshot of Prometheus metric families and recent bounded OpenTelemetry spans |
 | `POST` | `/api/v1/bot/start` | `X-API-Key` | Start background automated Golden-Five trading loop |
 | `POST` | `/api/v1/bot/stop` | `X-API-Key` | Gracefully stop background trading loop |
-| `GET` | `/api/v1/market/{symbol}/analysis` | Open | Compute Golden-Five indicators (`?interval=1h`) for `{symbol}` |
+| `GET` | `/api/v1/market/{symbol}/analysis` | `X-API-Key` | Compute Golden-Five indicators (`?interval=1h`) for `{symbol}` |
 | `POST` | `/api/v1/ai/signal` | `X-API-Key` | Evaluate `{symbol}` via Gemini 3.8 Flash structured JSON (`execute=false` default) |
-| `POST` | `/api/v1/backtest` | Open | Run vectorized Golden-Five DCA backtest (ROI, win rate, drawdown, Sharpe) |
-| `POST` | `/api/v1/backtest/optimize` | Open | Run rolling Walk-Forward In-Sample/OOS optimization for `{symbol}` |
-| `GET` | `/api/v1/wallet` | Open | Sync Binance Spot balances and USDT valuations |
+| `POST` | `/api/v1/backtest` | `X-API-Key` | Run vectorized Golden-Five DCA backtest (ROI, win rate, drawdown, Sharpe) |
+| `POST` | `/api/v1/backtest/optimize` | `X-API-Key` | Run rolling Walk-Forward In-Sample/OOS optimization for `{symbol}` (capped at 64 combos / 10 folds) |
+| `GET` | `/api/v1/wallet` | `X-API-Key` | Sync Binance Spot balances and USDT valuations |
 | `GET` | `/api/v1/coinlist` | `X-API-Key` | List symbols persisted in `.data/coinlist.txt` |
 | `PUT` | `/api/v1/coinlist` | `X-API-Key` | Replace tracked watchlist symbols in `.data/coinlist.txt` |
 | `POST` | `/api/v1/orders/market` | `X-API-Key` | Place exchange-aligned Spot `BUY` or `SELL` market order |
@@ -245,38 +280,43 @@ X-API-Key: your_api_secret_key_here
 | `DELETE` | `/api/v1/orders/oco/{symbol}` | `X-API-Key` | Cancel an active Spot OCO order list for `{symbol}` |
 | `GET` | `/api/v1/ledger/pnl` | `X-API-Key` | Query realized PnL summary, win rate, fees, and open positions (`?days=30`) |
 | `GET` | `/api/v1/ledger/orders` | `X-API-Key` | Query recent order executions (`?limit=50&symbol=BTCUSDT`) |
-| `GET` | `/api/v1/risk/status` | Open | Inspect daily equity snapshot, drawdown %, and circuit breaker state |
+| `GET` | `/api/v1/risk/status` | `X-API-Key` | Inspect daily equity snapshot, drawdown %, and circuit breaker state |
 | `POST` | `/api/v1/risk/reset` | `X-API-Key` | Reset a tripped daily drawdown circuit breaker back to `ACTIVE` |
-| `GET` | `/api/v1/streams/status` | Open | Inspect WebSocket stream mode (`stopped`/`public`/`authenticated`) and counters |
+| `GET` | `/api/v1/streams/status` | `X-API-Key` | Inspect WebSocket stream mode (`stopped`/`public`/`authenticated`) and counters |
 | `POST` | `/api/v1/streams/start` | `X-API-Key` | Start Binance kline and optional user-data WebSocket streams |
 | `POST` | `/api/v1/streams/stop` | `X-API-Key` | Stop active `ThreadedWebsocketManager` streams cleanly |
-| `GET` | `/api/v1/exchanges` | Open | List all 5 supported CCXT spot exchange adapters and metadata |
-| `GET` | `/api/v1/exchanges/{exchange_id}/ticker/{symbol}` | Open | Fetch normalized ticker data for `{symbol}` from `{exchange_id}` |
+| `GET` | `/api/v1/exchanges` | `X-API-Key` | List all 5 supported CCXT spot exchange adapters and metadata |
+| `GET` | `/api/v1/exchanges/{exchange_id}/ticker/{symbol}` | `X-API-Key` | Fetch normalized ticker data for `{symbol}` from `{exchange_id}` |
 
 ### Example `curl` Requests
 
 ```bash
 # 1. Check container readiness and runtime status
 curl -fsS http://localhost:8000/health/ready
-curl -fsS http://localhost:8000/api/v1/status
+curl -fsS -H "X-API-Key: $API_SECRET_KEY" http://localhost:8000/api/v1/status
 
-# 2. Run rolling Walk-Forward Optimization (works keylessly via synthetic fallback)
+# 2. Scrape Prometheus metrics & fetch JSON telemetry snapshot
+curl -fsS -H "X-API-Key: $API_SECRET_KEY" http://localhost:8000/metrics
+curl -fsS -H "X-API-Key: $API_SECRET_KEY" http://localhost:8000/api/v1/telemetry
+
+# 3. Run rolling Walk-Forward Optimization (works keylessly via synthetic fallback)
 curl -fsS -X POST \
   -H "Content-Type: application/json" \
+  -H "X-API-Key: $API_SECRET_KEY" \
   -d '{"symbol": "BTC", "period": "4h", "in_sample_bars": 160, "out_of_sample_bars": 60, "initial_capital": 1000}' \
   http://localhost:8000/api/v1/backtest/optimize
 
-# 3. Inspect supported CCXT exchanges
-curl -fsS http://localhost:8000/api/v1/exchanges
+# 4. Inspect supported CCXT exchanges
+curl -fsS -H "X-API-Key: $API_SECRET_KEY" http://localhost:8000/api/v1/exchanges
 
-# 4. Request Gemini 3.8 Flash structured JSON risk signal
+# 5. Request Gemini 3.8 Flash structured JSON risk signal
 curl -fsS -X POST \
   -H "Content-Type: application/json" \
   -H "X-API-Key: $API_SECRET_KEY" \
   -d '{"symbol": "BTC", "interval": "4h", "execute": false}' \
   http://localhost:8000/api/v1/ai/signal
 
-# 5. Place an OCO order with 200-bip (2.00%) trailing delta
+# 6. Place an OCO order with 200-bip (2.00%) trailing delta
 curl -fsS -X POST \
   -H "Content-Type: application/json" \
   -H "X-API-Key: $API_SECRET_KEY" \
@@ -286,7 +326,7 @@ curl -fsS -X POST \
 
 ---
 
-## 9. Official 15-Tool MCP Server
+## 9. Official 16-Tool MCP Server
 
 The Model Context Protocol server (`src/mcp/server.py`) supports both local `stdio` and remote Streamable HTTP (`/mcp`).
 
@@ -326,7 +366,7 @@ The Model Context Protocol server (`src/mcp/server.py`) supports both local `std
 }
 ```
 
-### All 15 MCP Tools
+### All 16 MCP Tools
 
 | Tool Name | Category | Key Inputs | Description |
 | :--- | :--- | :--- | :--- |
@@ -345,5 +385,6 @@ The Model Context Protocol server (`src/mcp/server.py`) supports both local `std
 | `reset_circuit_breaker` | Risk Guard | `current_equity_usdt` | Resets a tripped `MAX_DAILY_DRAWDOWN_PCT` circuit breaker back to `ACTIVE` |
 | `manage_websocket_streams` | Streams | `action` (`status`/`start`/`stop`), `symbols`, `interval` | Inspects, starts, or stops real-time kline and user-data WebSocket streams |
 | `list_supported_exchanges` | Multi-Exchange | `exchange_id`, `symbol` | Lists all 5 supported CCXT spot exchanges or fetches a normalized ticker for an exchange |
+| `get_telemetry_summary` | Observability | None | Returns JSON summary of collected Prometheus metrics and bounded OpenTelemetry spans |
 
-For installation, `.env` configuration, Docker Compose, Dokploy, and CI/CD pipelines, continue to the [Deployment Guide](DEPLOYMENT.md).
+For installation, `.env` configuration, Prometheus scraping, Docker Compose, Dokploy, and CI/CD pipelines, continue to the [Deployment Guide](DEPLOYMENT.md).

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import json
+import time
 from typing import Any, Literal
 
 from google import genai
 from pydantic import BaseModel, Field
 
 from src.config import get_settings
-from src.services import market_data_service, trading_service
+from src.services import market_data_service, telemetry, trading_service
 from src.utils.logger import LOGGER
 
 TRADING_RISK_SYSTEM_PROMPT = """You are an institutional cryptocurrency spot-market quantitative analyst and risk manager.
@@ -61,6 +62,7 @@ def evaluate_coin_signal(
     execute: bool = False,
     usdt_amount: float | None = None,
     analysis_data: dict[str, Any] | None = None,
+    quantity: float | None = None,
 ) -> dict[str, Any]:
     """Evaluate a coin with Gemini structured output and optionally execute spot orders.
 
@@ -70,6 +72,7 @@ def evaluate_coin_signal(
         execute: When ``True`` and AI recommends ``BUY`` or ``SELL``, submits a market order.
         usdt_amount: Quote USDT notional to allocate when executing an order.
         analysis_data: Optional precomputed technical analysis snapshot to avoid re-fetching candles.
+        quantity: Optional base asset quantity to allocate when executing an order.
 
     Returns:
         Dictionary containing ``analysis``, ``ai_signal``, and ``execution`` details.
@@ -86,24 +89,36 @@ def evaluate_coin_signal(
     analysis = analysis_data or market_data_service.analyze_coin(symbol, interval=interval)
     prompt_payload = _build_signal_prompt(symbol=symbol, interval=interval, analysis=analysis)
 
-    client = genai.Client(api_key=api_key)
-    interaction = client.interactions.create(
-        model=active_settings.gemini_model,
-        system_instruction=TRADING_RISK_SYSTEM_PROMPT,
-        input=prompt_payload,
-        response_format={
-            "type": "text",
-            "mime_type": "application/json",
-            "schema": AISignalInterpretation.model_json_schema(),
-        },
-        store=False,
-    )
+    model_name = active_settings.gemini_model
+    start_time = time.perf_counter()
+    try:
+        with telemetry.trace_operation(
+            "gemini.evaluate_signal",
+            {"symbol": symbol, "interval": interval, "model": model_name},
+        ):
+            client = genai.Client(api_key=api_key)
+            interaction = client.interactions.create(
+                model=model_name,
+                system_instruction=TRADING_RISK_SYSTEM_PROMPT,
+                input=prompt_payload,
+                response_format={
+                    "type": "text",
+                    "mime_type": "application/json",
+                    "schema": AISignalInterpretation.model_json_schema(),
+                },
+                store=False,
+            )
 
-    output_text = getattr(interaction, "output_text", None)
-    if not output_text:
-        raise ValueError("Gemini interaction returned empty output_text")
+            output_text = getattr(interaction, "output_text", None)
+            if not output_text:
+                raise ValueError("Gemini interaction returned empty output_text")
 
-    parsed = AISignalInterpretation.model_validate_json(output_text)
+            parsed = AISignalInterpretation.model_validate_json(output_text)
+    except Exception:
+        telemetry.record_gemini_call(model_name, "error", time.perf_counter() - start_time)
+        raise
+
+    telemetry.record_gemini_call(model_name, "success", time.perf_counter() - start_time)
     LOGGER.info(
         f"AI signal evaluated for {symbol} ({interval}): "
         f"action={parsed.action}, confidence={parsed.confidence:.2f}, risk={parsed.risk_level}"
@@ -115,11 +130,21 @@ def evaluate_coin_signal(
     }
 
     if execute and parsed.action in ("BUY", "SELL"):
-        order_response = trading_service.place_market_order(
-            coin=symbol,
-            side=parsed.action,
-            usdt_amount=usdt_amount,
-        )
+        effective_usdt = usdt_amount
+        if effective_usdt is None and quantity is None:
+            default_usdt = getattr(active_settings, "default_trade_usdt", None)
+            if default_usdt is not None and float(default_usdt) > 0:
+                effective_usdt = float(default_usdt)
+
+        order_kwargs: dict[str, Any] = {
+            "coin": symbol,
+            "side": parsed.action,
+            "usdt_amount": effective_usdt,
+        }
+        if quantity is not None:
+            order_kwargs["quantity"] = quantity
+
+        order_response = trading_service.place_market_order(**order_kwargs)
         order_dict = order_response if isinstance(order_response, dict) else {"result": order_response}
         executed_flag = bool(order_dict.get("executed", order_dict.get("success", False)))
         execution_result = {

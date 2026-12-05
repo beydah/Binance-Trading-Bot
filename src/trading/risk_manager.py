@@ -8,6 +8,7 @@ from typing import Any
 
 from src.config import get_settings
 from src.data import ledger
+from src.services import telemetry
 from src.utils.logger import LOGGER
 
 VALID_RISK_STATES = ("ACTIVE", "CIRCUIT_BREAKER_TRIGGERED", "MANUAL_HALT")
@@ -112,7 +113,8 @@ class PortfolioRiskManager:
         with self._lock:
             existing = ledger.get_daily_equity(db_url=resolved_db_url)
             existing_peak = float(existing["peak_equity_usdt"]) if existing else current_eq
-            peak_eq = max(existing_peak, current_eq)
+            starting_eq = float(existing["starting_equity_usdt"]) if existing else current_eq
+            peak_eq = max(existing_peak, starting_eq, current_eq)
             drawdown_pct = self._compute_drawdown_pct(peak_eq, current_eq)
 
             already_tripped = bool(existing and existing.get("circuit_breaker_tripped")) or (
@@ -155,12 +157,26 @@ class PortfolioRiskManager:
                 if self._state == "MANUAL_HALT"
                 else ("CIRCUIT_BREAKER_TRIGGERED" if tripped else "ACTIVE")
             )
+            telemetry.update_risk_gauges(
+                daily_drawdown_pct=drawdown_pct,
+                circuit_breaker_tripped=(effective_state == "CIRCUIT_BREAKER_TRIGGERED"),
+            )
             return {
                 **snapshot,
                 "state": effective_state,
                 "drawdown_pct": drawdown_pct,
                 "max_daily_drawdown_pct": max_dd_pct,
             }
+
+    def check_execution_allowed(
+        self,
+        side: str = "BUY",
+        symbol: str = "MARKET",
+        db_url: str | None = None,
+    ) -> bool:
+        """Return True if an order of `side` is allowed under current risk rules."""
+        decision = self.evaluate_order(symbol=symbol, side=side, db_url=db_url)
+        return bool(decision.get("allowed", False))
 
     def evaluate_order(
         self,
@@ -262,6 +278,10 @@ class PortfolioRiskManager:
                 float(snapshot["peak_equity_usdt"]),
                 float(snapshot["current_equity_usdt"]),
             )
+            telemetry.update_risk_gauges(
+                daily_drawdown_pct=drawdown_pct,
+                circuit_breaker_tripped=False,
+            )
             return {
                 **snapshot,
                 "tripped_reason": None,
@@ -298,6 +318,10 @@ class PortfolioRiskManager:
                 updated_at = None
 
             drawdown_pct = self._compute_drawdown_pct(peak_eq, current_eq)
+            telemetry.update_risk_gauges(
+                daily_drawdown_pct=drawdown_pct,
+                circuit_breaker_tripped=(effective_state == "CIRCUIT_BREAKER_TRIGGERED"),
+            )
             return {
                 "state": effective_state,
                 "circuit_breaker_tripped": effective_state == "CIRCUIT_BREAKER_TRIGGERED",

@@ -4,6 +4,7 @@ import csv
 import os
 import threading
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
@@ -35,30 +36,52 @@ if not os.path.exists(DATA_DIR):
     os.makedirs(DATA_DIR, exist_ok=True)
 
 
+def _safe_data_path(filename: str) -> Path:
+    """Resolve `filename` inside `DATA_DIR`, rejecting path separators and traversal."""
+    if not filename or not isinstance(filename, str):
+        raise ValueError("Unsafe storage path rejected")
+    if "/" in filename or "\\" in filename or "\x00" in filename:
+        raise ValueError("Unsafe storage path rejected")
+    candidate = Path(filename)
+    if (
+        candidate.is_absolute()
+        or ".." in candidate.parts
+        or ".." in candidate.stem
+        or candidate.name != filename
+    ):
+        raise ValueError("Unsafe storage path rejected")
+
+    base_dir = Path(DATA_DIR).resolve()
+    base_dir.mkdir(parents=True, exist_ok=True)
+    resolved = (base_dir / candidate).resolve()
+    if not resolved.is_relative_to(base_dir) or resolved == base_dir:
+        raise ValueError("Unsafe storage path rejected")
+    return resolved
+
+
 def _get_path(p_filename: str) -> str:
-    os.makedirs(DATA_DIR, exist_ok=True)
-    return os.path.join(DATA_DIR, p_filename)
+    return str(_safe_data_path(p_filename))
 
 
 # region Generic CSV I/O
 def save_csv(p_filename: str, p_data: list, p_mode: str = "w"):
+    path = _safe_data_path(p_filename)
     try:
         with _STORAGE_LOCK:
-            path = _get_path(p_filename)
             with open(path, p_mode, newline="", encoding="utf-8") as file:
                 writer = csv.writer(file, delimiter=",")
                 writer.writerows(p_data)
-            return path
+            return str(path)
     except Exception as e:
         LOGGER.error(f"Error saving CSV {p_filename}: {e}")
         return None
 
 
 def load_csv(p_filename: str, p_headers: list = None):
+    path = _safe_data_path(p_filename)
     try:
         with _STORAGE_LOCK:
-            path = _get_path(p_filename)
-            if not os.path.exists(path):
+            if not path.exists():
                 return None
             if p_headers:
                 return pd.read_csv(path, names=p_headers)
@@ -73,6 +96,7 @@ def load_csv(p_filename: str, p_headers: list = None):
 def save_candles(p_coin: str, p_period: str, p_candles: list):
     """Persist candle rows to CSV without mutating the caller's input list."""
     filename = f"{p_coin}_{p_period}.csv"
+    _safe_data_path(filename)
     formatted_candles = []
     for candle in p_candles:
         row = list(candle)
@@ -89,8 +113,8 @@ def save_candles(p_coin: str, p_period: str, p_candles: list):
 def load_candles(p_coin: str, p_period: str):
     filename = f"{p_coin}_{p_period}.csv"
     with _STORAGE_LOCK:
-        path = _get_path(filename)
-        if not os.path.exists(path):
+        path = _safe_data_path(filename)
+        if not path.exists():
             return None
         return load_csv(filename, CANDLE_HEADERS)
 
@@ -98,9 +122,9 @@ def load_candles(p_coin: str, p_period: str):
 def delete_candle_file(p_coin: str, p_period: str):
     filename = f"{p_coin}_{p_period}.csv"
     with _STORAGE_LOCK:
-        path = _get_path(filename)
-        if os.path.exists(path):
-            os.remove(path)
+        path = _safe_data_path(filename)
+        if path.exists():
+            path.unlink()
 
 
 def save_wallet(p_data: list):

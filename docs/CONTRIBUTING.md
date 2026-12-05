@@ -1,6 +1,6 @@
 # Contributing to Binance Trading Bot
 
-Thank you for contributing to **Binance Trading Bot**! We welcome bug reports, test additions, Next.js Quant Desk UI enhancements, strategy/optimizer improvements, and documentation updates.
+Thank you for contributing to **Binance Trading Bot**! We welcome bug reports, test additions, `shadcn/ui` Zinc Control Plane enhancements, strategy/optimizer improvements, observability extensions, and documentation updates.
 
 ---
 
@@ -56,28 +56,29 @@ See the [Deployment Guide](DEPLOYMENT.md) for full `.env` and Docker details.
 - **Pure Indicator Math**: Keep `src/core/indicators.py` and `src/trading/optimizer.py` pure Pandas/NumPy—do not introduce native C-extension dependencies (such as TA-Lib) that complicate container builds.
 - **Causal Backtesting**: Any optimizer or backtesting additions must preserve strictly lagged execution (`signal.shift(1)`) so look-ahead bias is prevented.
 - **Precision Safety**: Quantity and price calculations in `src/core/calculations.py` and `src/services/trading_service.py` must preserve `Decimal` precision and exchange filter compliance (`LOT_SIZE`, `PRICE_FILTER`, `NOTIONAL`).
+- **Observability Hygiene**: Use `src/services/telemetry.py` helpers with low-cardinality route template labels (never raw path parameters) and bounded in-memory span storage.
+- **Security Hygiene**: Preserve `X-API-Key` / `Bearer` constant-time checks (`secrets.compare_digest`), symbol/timeframe regex validation, `_safe_data_path()` `is_relative_to(DATA_DIR)` traversal checks, and optimizer combination/fold caps. Never hardcode or log `BINANCE_SECRET`, `EXCHANGE_API_SECRET`, `EXCHANGE_PASSPHRASE`, `TELEGRAM_TOKEN`, `GEMINI_API_KEY`, `DATABASE_URL`, or `API_SECRET_KEY`.
 - **Logging**: Use `LOGGER` from `src/utils/logger.py` instead of `print()`.
-- **Next.js / TypeScript**: Keep UI components cleanly typed under `web/src/`, preserve keyless demo fallback behavior in `web/src/lib/api-client.ts`, and verify production compilation with `npm run build` and `npm run lint`.
-- **Canonical 5-File `docs/` Layout**: Keep documentation consolidated inside the 5 canonical `UPPER_SNAKE_CASE.md` files under `docs/` (`README.md`, `ARCHITECTURE.md`, `DEPLOYMENT.md`, `CONTRIBUTING.md`, `SECURITY.md`) with `LICENSE` at repository root.
-- **Secret Hygiene**: Never hardcode or log `BINANCE_SECRET`, `EXCHANGE_API_SECRET`, `EXCHANGE_PASSPHRASE`, `TELEGRAM_TOKEN`, `GEMINI_API_KEY`, `DATABASE_URL`, or `API_SECRET_KEY`.
+- **Next.js / TypeScript**: Keep UI components cleanly typed under `web/src/components/` (`AppSidebar`, `DashboardShell`, `shadcn/ui` Zinc tokens, `<NumberFlow>`), preserve keyless demo fallback behavior in `web/src/lib/api-client.ts`, and verify production compilation with `npm run build` and `npm run lint`.
+- **Canonical 5-File `docs/` Layout**: Keep documentation consolidated inside the 5 canonical `UPPER_SNAKE_CASE.md` files under `docs/` (`README.md`, `ARCHITECTURE.md`, `DEPLOYMENT.md`, `CONTRIBUTING.md`, `SECURITY.md`) with zero `.md` files and uppercase `LICENSE` at repository root.
 
 ---
 
 ## 4. Running Tests & Verification
 
-Run the complete offline Python test suite before opening a Pull Request:
+Run the complete offline Python test suite (including `tests/test_telemetry.py` for Prometheus/OTel/dependency floors and `tests/test_security_audit.py` for auth boundary, input regex, path traversal, and optimizer DoS cap coverage):
 
 ```bash
-python -m pytest -v tests
+pytest -v tests
 ```
 
-Run static contract tests (canonical `docs/` structure, link integrity, 24-route REST & 15-tool MCP parity, Dockerfile/Compose/CI checks):
+Run static contract tests (canonical 5-file `docs/` structure, link integrity, 25-route REST & 16-tool MCP parity, showcase GIF frame count, Dockerfile/Compose/CI checks):
 
 ```bash
 python -m pytest -q -m static
 ```
 
-Verify the Next.js 16 Quant Desk build and lint checks:
+Verify the Next.js 16 Zinc Control Plane lint and production build checks:
 
 ```bash
 cd web
@@ -89,9 +90,30 @@ All unit and contract tests under `tests/` must mock external exchange, Telegram
 
 ---
 
-## 5. Submitting a Pull Request
+## 5. Regenerating Dashboard Screenshots & Showcase GIF
 
-1. Confirm `python -m pytest -v tests` and `cd web && npm run build` pass locally.
+When UI views or theme tokens under `web/` change, regenerate the 4 canonical `1440×900` Zinc screenshots (`01-overview-telemetry.png` .. `04-risk-ccxt-exchanges.png`) and the 4-scene `1280×720` @ 15 fps narrative promo GIF (`assets/showcase/dashboard-showcase.gif`) using [`scripts/capture_showcase.py`](/scripts/capture_showcase.py):
+
+1. Build the production Next.js bundle first:
+   ```bash
+   cd web
+   npm run build
+   cd ..
+   ```
+2. Run the Playwright + HyperFrames + two-pass FFmpeg Lanczos palette pipeline (requires `playwright`, `Pillow`, and `ffmpeg` available on PATH or Playwright's bundled binary):
+   ```bash
+   python scripts/capture_showcase.py
+   ```
+   - Starts the built Next.js app on `127.0.0.1:3210` if not already running.
+   - Captures the 4 `1440×900` PNG views under `assets/showcase/`.
+   - Injects seekable `window.__seek(t)` HyperFrames DOM overlays and drives live UI clicks (`Simulate Tick`, Dark/Light theme toggle, and all 4 views) to render `189` deterministic `1280×720` frames (`12.6s` @ 15 fps).
+   - Encodes an H.264 MP4 (`libx264`) and converts it to `assets/showcase/dashboard-showcase.gif` via a two-pass FFmpeg Lanczos `palettegen` / `paletteuse` filter, plus a 6-tile contact sheet for visual QA.
+
+---
+
+## 6. Submitting a Pull Request
+
+1. Confirm `pytest -v tests` and `cd web && npm run build` pass locally.
 2. Verify no `.env`, `.data/` artifacts, `logs/`, or `node_modules/` files are staged.
 3. Push your branch and open a Pull Request against `main` with a clear summary, verification output, and linked issues (e.g., `Fixes #123`).
 

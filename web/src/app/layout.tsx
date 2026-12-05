@@ -17,9 +17,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Quant Desk — Binance Spot Algorithmic Trading Control Plane",
+  title: "Binance Bot · Spot v2.4 — Control Plane",
   description:
-    "Institutional spot trading showcase with Golden-Five multi-timeframe signals, walk-forward backtest optimizer, SQLAlchemy PnL ledger, OCO trailing protection, and drawdown circuit breaker.",
+    "Spot algorithmic trading control plane with Golden-Five multi-timeframe signals, walk-forward backtest lab, SQLAlchemy execution ledger, OCO trailing protection, and drawdown circuit breaker.",
 };
 
 export default function RootLayout({
@@ -28,8 +28,12 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" className={`${plusJakarta.variable} ${jetbrainsMono.variable} dark`}>
-      <body className="min-h-screen bg-[#090d16] text-[#f1f5f9] antialiased selection:bg-[#38bdf8]/30 selection:text-[#f1f5f9]">
+    <html
+      lang="en"
+      className={`${plusJakarta.variable} ${jetbrainsMono.variable} dark`}
+      suppressHydrationWarning
+    >
+      <body className="min-h-screen bg-background text-foreground antialiased">
         {children}
       </body>
     </html>

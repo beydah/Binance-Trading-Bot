@@ -11,6 +11,30 @@ Security patches are applied to the latest `main` release of **Binance Trading B
 
 ---
 
+## Implemented Security Controls (`cloudflare/security-audit-skill`)
+
+The codebase enforces defense-in-depth protections verified offline by `tests/test_security_audit.py` and `tests/test_telemetry.py`:
+
+1. **Constant-Time Auth Boundary Across `/mcp`, `/metrics`, and `/api/v1/*`**:
+   - When `API_SECRET_KEY` is configured, `enforce_mcp_auth` ASGI middleware (`src/api/app.py`) guards `/mcp` and `/mcp/*`, while router-level `Depends(verify_api_key)` (`src/api/routes.py` & `src/api/app.py`) protects `/metrics` and **all 25 `/api/v1/*` endpoints**.
+   - Both `X-API-Key` and `Authorization: Bearer <token>` headers are validated using constant-time `secrets.compare_digest` comparison; missing or invalid credentials return HTTP `401 Unauthorized`.
+   - Container probes (`/health/live`, `/health/ready`) remain unauthenticated for orchestrator liveness/readiness checks.
+2. **Strict Input Validation & Path-Traversal Defense**:
+   - REST handlers validate symbols against `_SYMBOL_RE` (`^[A-Z0-9]{2,12}([/_-][A-Z0-9]{2,12})?\Z`) and timeframes against `_TIMEFRAME_RE` (`^[0-9]{1,3}[mhdwM]\Z`), rejecting traversal strings (`..`, slashes, shell metacharacters) with HTTP `422`.
+   - `src/data/storage.py` funnels all CSV, candle, and watchlist file access through `_safe_data_path()`, rejecting path separators (`/`, `\`), NUL bytes, and `..`, and verifying `resolved.is_relative_to(base_dir)` against `DATA_DIR` before opening any file.
+3. **Walk-Forward Optimizer DoS Protection**:
+   - `POST /api/v1/backtest/optimize` enforces a strict **64-combination** limit on custom `param_grid` sweeps and a **10-fold** cap on walk-forward slices, returning HTTP `422` to prevent CPU/memory exhaustion.
+4. **CORS Origin Allowlisting**:
+   - `CORS_ALLOWED_ORIGINS` restricts cross-origin requests (default `http://localhost:3000,http://127.0.0.1:3000`). If `*` is explicitly configured, `allow_credentials` is automatically forced to `False`.
+5. **Dependabot Minimum Safe Dependency Floors**:
+   - `requirements.txt`, `pyproject.toml`, and `tests/test_telemetry.py` enforce patched dependency floors including:
+     - `requests>=2.33.0`
+     - `python-dotenv>=1.2.2`
+     - `mcp>=2.3.0`
+     - `pytest>=9.0.3`
+
+---
+
 ## Hardening Checklist for Operators
 
 Because this software integrates with live cryptocurrency exchanges, Telegram bots, AI APIs, databases, and an HTTP/MCP control plane, follow these baseline protections:
@@ -20,8 +44,8 @@ Because this software integrates with live cryptocurrency exchanges, Telegram bo
    - **Never enable withdrawals** on any API key (`BINANCE_KEY`, `EXCHANGE_API_KEY`) used by an automated bot.
    - Enable **IP Access Restrictions** whenever deploying on a VPS or Dokploy host with a static outbound IPv4 address.
    - Test new strategies on `BINANCE_TESTNET=true` or `EXCHANGE_SANDBOX=true` before committing live funds.
-2. **Protect HTTP & MCP Endpoints (`X-API-Key`)**:
-   - Configure a strong random `API_SECRET_KEY` (`32+` random bytes) in `.env` so protected `/api/v1/*` routes and remote `/mcp` requests enforce `X-API-Key` authentication (verified with constant-time `hmac.compare_digest`).
+2. **Protect HTTP, Telemetry & MCP Endpoints (`X-API-Key` / `Bearer`)**:
+   - Configure a strong random `API_SECRET_KEY` (`32+` random bytes) in `.env` so `/mcp`, `/metrics`, and all `/api/v1/*` routes enforce authentication.
    - Always terminate HTTPS/TLS in front of public ports (for example, via Dokploy/Traefik).
 3. **Restrict Telegram Access**:
    - Set `TELEGRAM_USER_ID` to your exact numeric Telegram user ID so messages from unauthorized users are rejected and logged.

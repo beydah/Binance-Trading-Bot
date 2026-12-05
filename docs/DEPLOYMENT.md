@@ -1,13 +1,13 @@
 # Deployment & Setup Guide
 
-This guide covers local Python + Next.js `web/` development setup, all `.env` configuration variables, Docker Compose, prebuilt **GHCR** images, zero-downtime **Dokploy** deployment, and the **GitHub Actions CI/CD** pipeline.
+This guide covers local Python + Next.js `web/` development setup, all `.env` configuration variables, Prometheus `/metrics` & OpenTelemetry configuration, Docker Compose, prebuilt **GHCR** images, zero-downtime **Dokploy** deployment, and the **GitHub Actions CI/CD** pipeline.
 
 ---
 
 ## 1. Prerequisites
 
 - **Python 3.10+** (Python **3.12** recommended; matches [`Dockerfile`](/Dockerfile) and [`.github/workflows/ci.yml`](/.github/workflows/ci.yml)).
-- **Node.js 22+ & npm** (optional, required only to run or build the Next.js 16 Quant Desk UI in `web/`).
+- **Node.js 22+ & npm** (optional, required only to run or build the redesigned `shadcn/ui` Zinc Next.js 16 Control Plane in `web/`).
 - **Binance Account (optional for keyless testing)**: API key and secret with **Spot & Margin Trading** enabled and **Withdrawals disabled**.
 - **CCXT Exchange Credentials (optional)**: Keys for `bybit`, `okx` (with passphrase), `kraken`, or `coinbase` when routing through `CCXTExchangeAdapter`.
 - **Telegram Bot (optional)**: Token from [@BotFather](https://t.me/BotFather) and your numeric user ID.
@@ -42,21 +42,23 @@ Launch the unified backend runtime or an individual subsystem via `python -m src
 
 | Mode | Command | Services Started |
 | :--- | :--- | :--- |
-| `all` | `python -m src.main --mode all` | FastAPI (`/api/v1` + `/mcp`), optional Telegram Bot & Scheduler, optional WebSocket streams |
-| `api` | `python -m src.main --mode api` | FastAPI REST control plane + Streamable HTTP `/mcp` endpoint |
+| `all` | `python -m src.main --mode all` | FastAPI (`/api/v1/*`, `/metrics`, `/mcp`), optional Telegram Bot & Scheduler, optional WebSocket streams |
+| `api` | `python -m src.main --mode api` | FastAPI REST control plane + Prometheus `/metrics` + Streamable HTTP `/mcp` endpoint |
 | `bot` | `python -m src.main --mode bot` | Telegram Bot polling & hourly/daily scheduler |
-| `mcp` | `python -m src.main --mode mcp` | Official 15-tool MCP server over `stdio` |
+| `mcp` | `python -m src.main --mode mcp` | Official 16-tool MCP server over `stdio` |
 
-Verify health probes when running `all` or `api`:
+Verify health probes and telemetry endpoints when running `all` or `api`:
 
 ```bash
 curl -fsS http://localhost:8000/health/live
 curl -fsS http://localhost:8000/health/ready
+curl -fsS -H "X-API-Key: $API_SECRET_KEY" http://localhost:8000/metrics
+curl -fsS -H "X-API-Key: $API_SECRET_KEY" http://localhost:8000/api/v1/telemetry
 ```
 
-### Frontend Setup (Next.js 16 Quant Desk in `web/`)
+### Frontend Setup (Next.js 16 Zinc Control Plane in `web/`)
 
-FastAPI automatically allows CORS requests from `http://localhost:3000` and `http://127.0.0.1:3000` (`src/api/app.py`).
+FastAPI allows CORS origins listed in `CORS_ALLOWED_ORIGINS` (default: `http://localhost:3000,http://127.0.0.1:3000` in `src/config.py` and `src/api/app.py`).
 
 ```bash
 cd web
@@ -64,7 +66,7 @@ npm install
 npm run dev
 ```
 
-- Open `http://localhost:3000` to explore the 4-tab Quant Desk dashboard (`Overview`, `Walk-Forward Optimizer`, `PnL & OCO Ledger`, `Risk & CCXT Matrix`).
+- Open `http://localhost:3000` to explore the 4-view `shadcn/ui` Zinc Control Plane (`Overview & Signals`, `Walk-Forward Lab`, `Execution & Ledger`, `Risk & Exchanges`) featuring a collapsible `Sidebar`, header `Breadcrumb`, Dark/Light toggle, and `<NumberFlow>` live telemetry KPI strip.
 - Set `NEXT_PUBLIC_API_URL` (default: `http://127.0.0.1:8000`) if your FastAPI backend listens on a custom host or port.
 - If the backend is offline or unconfigured, the dashboard cleanly switches to deterministic demo telemetry so every chart and interaction works keylessly.
 - Build for production with `npm run build` and start with `npm run start`.
@@ -91,7 +93,7 @@ All configuration fields are validated by Pydantic `BaseSettings` in `src/config
 | `GEMINI_MODEL` | No | `gemini-3.8-flash` | Gemini model identifier for structured JSON analysis |
 | `API_HOST` | No | `0.0.0.0` | Bind host for FastAPI and `/mcp` |
 | `API_PORT` | No | `8000` | Listen port for FastAPI and `/mcp` |
-| `API_SECRET_KEY` | Recommended | `""` | Shared secret enforced via `X-API-Key` on protected `/api/v1/*` and `/mcp` routes |
+| `API_SECRET_KEY` | Recommended | `""` | Shared secret enforced via `X-API-Key` or `Bearer` across `/mcp`, `/metrics`, and all 25 `/api/v1/*` routes |
 | `ENABLE_TELEGRAM_BOT` | No | `false` | Start Telegram bot daemon thread in `--mode all` |
 | `ENABLE_SCHEDULER` | No | `true` | Enable hourly watchlist and daily wallet jobs |
 | `DATABASE_URL` | No | `""` | SQLAlchemy DSN; blank defaults to SQLite WAL at `.data/trading_bot.db`. Supports `postgresql://...` / `postgres://...` |
@@ -104,10 +106,38 @@ All configuration fields are validated by Pydantic `BaseSettings` in `src/config
 | `DEFAULT_TAKE_PROFIT_PCT` | No | `4.0` | Default Spot OCO take-profit percentage above spot price |
 | `DATA_DIR` | No | `.data` | Directory for persisted CSVs, `coinlist.txt`, and default SQLite WAL DB |
 | `LOG_LEVEL` | No | `INFO` | Logging verbosity (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+| `METRICS_ENABLED` | No | `true` | Expose Prometheus exposition metrics at `GET /metrics` (returns `404` when `false`) |
+| `OTEL_SERVICE_NAME` | No | `binance-trading-bot` | OpenTelemetry `service.name` resource label on emitted spans |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | No | `""` | Optional OTLP trace collector endpoint; when unset or exporter absent, uses bounded 256-span in-memory buffer |
+| `CORS_ALLOWED_ORIGINS` | No | `http://localhost:3000,http://127.0.0.1:3000` | Comma-separated CORS allowlist (wildcard `*` automatically disables `allow_credentials`) |
 
 ---
 
-## 4. Docker Compose & Prebuilt GHCR Image
+## 4. Prometheus Scrape Job & OpenTelemetry Setup
+
+When `METRICS_ENABLED=true`, FastAPI serves Prometheus metrics at `GET /metrics` (protected by `API_SECRET_KEY` when configured, accepting either `X-API-Key` or `Authorization: Bearer <token>`).
+
+Add the following scrape job to your `prometheus.yml`:
+
+```yaml
+scrape_configs:
+  - job_name: "binance-trading-bot"
+    metrics_path: "/metrics"
+    scrape_interval: 15s
+    scheme: https
+    authorization:
+      type: Bearer
+      credentials: "${API_SECRET_KEY}"
+    static_configs:
+      - targets:
+          - "bot.yourdomain.com"
+```
+
+> **Note:** For local unencrypted Prometheus scraping on `localhost:8000` without `API_SECRET_KEY`, set `scheme: http`, omit `authorization`, and target `127.0.0.1:8000`. Set `OTEL_EXPORTER_OTLP_ENDPOINT` (and install `opentelemetry-exporter-otlp` if shipping externally) to export spans outside the built-in 256-span memory ring exposed at `GET /api/v1/telemetry`.
+
+---
+
+## 5. Docker Compose & Prebuilt GHCR Image
 
 [`Dockerfile`](/Dockerfile) uses `python:3.12-slim`, installs `curl` and `ca-certificates`, creates an unprivileged system user `botuser`, exposes port `8000`, defines a `/health/ready` `HEALTHCHECK`, and launches `python -m src.main --mode all`.
 
@@ -117,7 +147,7 @@ All configuration fields are validated by Pydantic `BaseSettings` in `src/config
 
 ```bash
 cp .env.example .env
-# Populate credentials and risk/database variables in .env
+# Populate credentials, API_SECRET_KEY, telemetry, and risk/database variables in .env
 
 docker compose up -d --build
 docker compose ps
@@ -138,10 +168,10 @@ docker run -d --name binance-trading-bot \
 
 ---
 
-## 5. Dokploy Zero-Downtime Deployment
+## 6. Dokploy Zero-Downtime Deployment
 
 1. **Create a Compose Service**: In Dokploy, create a **Compose** service connected to `Binance-Trading-Bot` on branch `main` with **Compose Path** set to `docker-compose.yml` (or override the service image to `ghcr.io/beydah/binance-trading-bot:latest`).
-2. **Populate Environment Tab**: Copy your `.env` keys (`BINANCE_*`, `EXCHANGE_*`, `API_SECRET_KEY`, `DATABASE_URL`, `MAX_DAILY_DRAWDOWN_PCT`, `DEFAULT_TRAILING_DELTA_BIPS`, `ENABLE_WEBSOCKET`, etc.) into Dokploy's **Environment** tab so `.env` is materialized beside `docker-compose.yml`.
+2. **Populate Environment Tab**: Copy your `.env` keys (`BINANCE_*`, `EXCHANGE_*`, `API_SECRET_KEY`, `CORS_ALLOWED_ORIGINS`, `METRICS_ENABLED`, `OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `DATABASE_URL`, `MAX_DAILY_DRAWDOWN_PCT`, `DEFAULT_TRAILING_DELTA_BIPS`, `ENABLE_WEBSOCKET`, etc.) into Dokploy's **Environment** tab so `.env` is materialized beside `docker-compose.yml`.
 3. **Configure Domain & TLS (Traefik)**: Route your custom domain (e.g., `bot.yourdomain.com`) to container port **`8000`** with **HTTPS (Let's Encrypt)** enabled.
 4. **Zero-Downtime Readiness Checks**: `docker-compose.yml` polls `http://localhost:8000/health/ready` every `30s` (`timeout: 5s`, `retries: 3`, `start_period: 15s`). Dokploy keeps the previous healthy container serving until the replacement passes `/health/ready`.
 5. **Binance IP Whitelisting**: If your exchange API key restricts trusted IPs, whitelist your Dokploy VPS outbound IPv4 address.
@@ -166,19 +196,20 @@ docker run --rm \
 
 ---
 
-## 6. GitHub Actions CI/CD Pipeline
+## 7. GitHub Actions CI/CD Pipeline
 
 [`.github/workflows/ci.yml`](/.github/workflows/ci.yml) runs three coordinated jobs on pushes to `main`, `v*` tags, and pull requests targeting `main`:
 
-1. **`test` (Test & Smoke Check)**: Installs Python 3.12 + `requirements.txt`, executes `pytest -v tests`, and runs a `TestClient` smoke verification confirming `/health/live`, `/health/ready`, and `mcp_mounted=True`.
+1. **`test` (Test & Smoke Check)**: Installs Python 3.12 + `requirements.txt`, executes `pytest -v tests` (including `test_telemetry.py`, `test_security_audit.py`, and `test_docs_and_deploy.py`), and runs a `TestClient` smoke verification confirming `/health/live`, `/health/ready`, and `mcp_mounted=True`.
 2. **`web-build` (Build Next.js Web Dashboard)**: Sets up Node.js 22 in `web/`, installs dependencies with `npm ci`, and runs `npm run build`.
 3. **`docker-ghcr` (Build & Push GHCR Image)**: Runs after `test` and `web-build` succeed; builds the multi-tag container image (`latest` on `main`, branch/PR/semver/SHA tags), pushes to `ghcr.io/beydah/binance-trading-bot` on non-PR events, and triggers `DOKPLOY_WEBHOOK_URL` (if configured as a repository secret) on pushes to `main`.
 
 ---
 
-## 7. Troubleshooting
+## 8. Troubleshooting
 
-- **HTTP `401 Unauthorized` on `/api/v1` or `/mcp`**: Include `-H "X-API-Key: $API_SECRET_KEY"` matching `.env`.
+- **HTTP `401 Unauthorized` on `/api/v1/*`, `/metrics`, or `/mcp`**: Include `-H "X-API-Key: $API_SECRET_KEY"` (or `Authorization: Bearer $API_SECRET_KEY`) matching `.env`.
+- **HTTP `404` on `/metrics`**: Confirm `METRICS_ENABLED=true` in `.env` (returning `404` is expected when disabled).
 - **`/health/ready` returns `503`**: Verify `/app/.data` is writable by `botuser` and `DATA_DIR` permissions are intact.
 - **Automated buys blocked**: Check `GET /api/v1/risk/status` to see if `MAX_DAILY_DRAWDOWN_PCT` tripped the circuit breaker; reset via `POST /api/v1/risk/reset` after review.
-- **Web dashboard shows `Demo Telemetry` badge**: Ensure the FastAPI backend is running on `NEXT_PUBLIC_API_URL` (default `http://127.0.0.1:8000`) and reachable from the browser.
+- **Web dashboard shows `Demo` / `Keyless Snapshot Mode`**: Ensure the FastAPI backend is running on `NEXT_PUBLIC_API_URL` (default `http://127.0.0.1:8000`), reachable from the browser, and included in `CORS_ALLOWED_ORIGINS`.

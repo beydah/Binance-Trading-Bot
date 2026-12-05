@@ -142,4 +142,5 @@ coinlist.txt # Keep coinlist config?
 web/node_modules/
 web/.next/
 web/out/
+web/next-env.d.ts
 *.tsbuildinfo

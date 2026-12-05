@@ -10,7 +10,7 @@ from src.ai import gemini_service
 from src.bot import handlers
 from src.config import get_settings
 from src.data import ledger, storage
-from src.services import binance_service, market_data_service, trading_service, websocket_service
+from src.services import binance_service, market_data_service, telemetry, trading_service, websocket_service
 from src.trading import strategy
 from src.trading.risk_manager import RISK_MANAGER
 
@@ -441,6 +441,12 @@ def list_supported_exchanges(
     if symbol is not None and symbol.strip():
         result["symbol"] = symbol.strip()
     return result
+
+
+@mcp.tool()
+def get_telemetry_summary() -> dict[str, Any]:
+    """Return a JSON summary of Prometheus metrics and recent OpenTelemetry spans."""
+    return telemetry.get_telemetry_snapshot()
 
 
 def main(argv: list[str] | None = None) -> None:

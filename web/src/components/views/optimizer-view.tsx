@@ -3,27 +3,37 @@
 import * as React from "react";
 import NumberFlow from "@number-flow/react";
 import {
+  Bar,
+  BarChart,
   CartesianGrid,
-  Line,
-  LineChart,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from "recharts";
 import { Play, SlidersHorizontal } from "lucide-react";
-import { Button, QuantSelect } from "@/components/ui/primitives";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import {
-  ResponsiveTable,
-  type ResponsiveTableColumn,
-} from "@/components/ui/responsive-table";
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Select } from "@/components/ui/select";
+import { Separator } from "@/components/ui/separator";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { runWalkForwardSweep } from "@/lib/demo-data";
-import type {
-  WalkForwardFold,
-  WalkForwardParams,
-  WalkForwardSummary,
-} from "@/lib/types";
-import { cn, formatCurrency } from "@/lib/utils";
+import type { WalkForwardParams, WalkForwardSummary } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 const SYMBOL_OPTIONS = [
   { value: "BTCUSDT", label: "BTC / USDT" },
@@ -49,19 +59,41 @@ const TRAIN_SPLIT_OPTIONS = [
 
 export function OptimizerView({
   initialSummary,
+  selectedSymbol,
 }: {
   initialSummary: WalkForwardSummary;
+  selectedSymbol: string;
 }) {
   const [params, setParams] = React.useState<WalkForwardParams>({
-    symbol: initialSummary.symbol,
+    symbol: selectedSymbol || initialSummary.symbol,
     period: "4h",
     initialCapital: 1000,
     monthlyAddition: 100,
     trainRatioPct: 70,
     folds: 6,
   });
-  const [summary, setSummary] = React.useState<WalkForwardSummary>(initialSummary);
+  const [summary, setSummary] = React.useState<WalkForwardSummary>(() =>
+    runWalkForwardSweep({
+      symbol: selectedSymbol || initialSummary.symbol,
+      period: "4h",
+      initialCapital: 1000,
+      monthlyAddition: 100,
+      trainRatioPct: 70,
+      folds: 6,
+    })
+  );
   const [sweeping, setSweeping] = React.useState(false);
+
+  React.useEffect(() => {
+    setParams((prev) => ({ ...prev, symbol: selectedSymbol }));
+    setSummary((prev) =>
+      runWalkForwardSweep({
+        ...params,
+        symbol: selectedSymbol,
+      }) ?? prev
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedSymbol]);
 
   const handleRunSweep = () => {
     setSweeping(true);
@@ -71,391 +103,374 @@ export function OptimizerView({
     }, 180);
   };
 
-  const foldColumns: ResponsiveTableColumn<WalkForwardFold>[] = [
-    {
-      key: "fold",
-      header: "Fold / Window",
-      isRowHeader: true,
-      renderCell: (row) => (
-        <span className="font-mono-num text-[#f1f5f9]">
-          Fold {row.fold} ({row.windowLabel})
-        </span>
+  const rankedFolds = React.useMemo(
+    () =>
+      [...summary.folds].sort(
+        (a, b) => b.oosSharpe - a.oosSharpe || b.stabilityScore - a.stabilityScore
       ),
-    },
-    {
-      key: "isRoi",
-      header: "IS ROI",
-      align: "right",
-      renderCell: (row) => (
-        <span className="font-mono-num text-[#cbd5e1]">
-          +{row.isRoiPct.toFixed(2)}%
-        </span>
-      ),
-    },
-    {
-      key: "oosRoi",
-      header: "OOS ROI",
-      align: "right",
-      renderCell: (row) => (
-        <span
-          className={cn(
-            "font-mono-num font-semibold",
-            row.oosRoiPct >= 0 ? "text-[#6ee7b7]" : "text-[#fda4af]"
-          )}
-        >
-          {row.oosRoiPct >= 0 ? `+${row.oosRoiPct.toFixed(2)}%` : `${row.oosRoiPct.toFixed(2)}%`}
-        </span>
-      ),
-    },
-    {
-      key: "sharpe",
-      header: "IS -> OOS Sharpe",
-      align: "right",
-      renderCell: (row) => (
-        <span className="font-mono-num text-[#7dd3fc]">
-          {row.isSharpe.toFixed(2)} -&gt; {row.oosSharpe.toFixed(2)}
-        </span>
-      ),
-    },
-    {
-      key: "dd",
-      header: "OOS Max DD",
-      align: "right",
-      renderCell: (row) => (
-        <span className="font-mono-num text-[#fcd34d]">
-          {row.oosMaxDrawdownPct.toFixed(2)}%
-        </span>
-      ),
-    },
-    {
-      key: "winRate",
-      header: "Win Rate",
-      align: "right",
-      renderCell: (row) => (
-        <span className="font-mono-num text-[#cbd5e1]">
-          {row.winRatePct.toFixed(1)}%
-        </span>
-      ),
-    },
-    {
-      key: "params",
-      header: "Best EMA / RSI",
-      align: "right",
-      renderCell: (row) => (
-        <span className="font-mono-num text-[#94a3b8]">
-          EMA({row.bestEmaFast}) / RSI({row.bestRsiLower})
-        </span>
-      ),
-    },
-    {
-      key: "stability",
-      header: "Stability",
-      align: "right",
-      renderCell: (row) => (
-        <span className="font-mono-num font-semibold text-[#6ee7b7]">
-          {row.stabilityScore.toFixed(1)}%
-        </span>
-      ),
-    },
-  ];
+    [summary.folds]
+  );
 
   return (
-    <div className="space-y-6">
-      {/* Walk-Forward Optimization Controls */}
-      <section className="quant-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <SlidersHorizontal className="h-4 w-4 text-[#38bdf8]" aria-hidden="true" />
-            <h2 className="text-base font-semibold text-[#f1f5f9]">
-              Walk-Forward Optimization Sweep
-            </h2>
+    <div data-testid="view-optimizer" className="space-y-5">
+      {/* Walk-Forward Sweep Controls + Separator-divided Summary Strip */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
+          <div className="space-y-1">
+            <CardTitle className="flex items-center gap-2">
+              <SlidersHorizontal
+                className="h-4 w-4 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <span>Walk-Forward Optimization Sweep</span>
+            </CardTitle>
+            <CardDescription>
+              Rolling anchored in-sample parameter search validated against unseen out-of-sample windows
+            </CardDescription>
           </div>
-          <Button variant="primary" size="md" onClick={handleRunSweep} disabled={sweeping}>
+          <Button
+            variant="default"
+            size="default"
+            onClick={handleRunSweep}
+            disabled={sweeping}
+          >
             <Play className="h-3.5 w-3.5" aria-hidden="true" />
             <span>{sweeping ? "Running Sweep..." : "Run Walk-Forward Sweep"}</span>
           </Button>
-        </div>
+        </CardHeader>
 
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#94a3b8]">
-              Trading Pair
-            </label>
-            <QuantSelect
-              value={params.symbol}
-              onValueChange={(symbol) => setParams((p) => ({ ...p, symbol }))}
-              options={SYMBOL_OPTIONS}
-              ariaLabel="Walk-Forward Trading Pair"
-              className="w-full"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#94a3b8]">
-              Candle Interval
-            </label>
-            <QuantSelect
-              value={params.period}
-              onValueChange={(period) =>
-                setParams((p) => ({
-                  ...p,
-                  period: period as WalkForwardParams["period"],
-                }))
-              }
-              options={PERIOD_OPTIONS}
-              ariaLabel="Walk-Forward Candle Interval"
-              className="w-full"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label className="block text-xs font-medium text-[#94a3b8]">
-              IS / OOS Split
-            </label>
-            <QuantSelect
-              value={String(params.trainRatioPct)}
-              onValueChange={(val) =>
-                setParams((p) => ({ ...p, trainRatioPct: Number(val) }))
-              }
-              options={TRAIN_SPLIT_OPTIONS}
-              ariaLabel="In-Sample vs Out-of-Sample Split"
-              className="w-full"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="wf-initial-cap"
-              className="block text-xs font-medium text-[#94a3b8]"
-            >
-              Initial Capital (USDT)
-            </label>
-            <input
-              id="wf-initial-cap"
-              type="number"
-              min={100}
-              step={100}
-              value={params.initialCapital}
-              onChange={(e) =>
-                setParams((p) => ({
-                  ...p,
-                  initialCapital: Math.max(100, Number(e.target.value) || 100),
-                }))
-              }
-              className="h-9 w-full rounded-lg border border-[#334155] bg-[#0c121f] px-3 font-mono-num text-sm text-[#f1f5f9] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
-            />
-          </div>
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="wf-monthly-dca"
-              className="block text-xs font-medium text-[#94a3b8]"
-            >
-              Monthly DCA (USDT)
-            </label>
-            <input
-              id="wf-monthly-dca"
-              type="number"
-              min={0}
-              step={50}
-              value={params.monthlyAddition}
-              onChange={(e) =>
-                setParams((p) => ({
-                  ...p,
-                  monthlyAddition: Math.max(0, Number(e.target.value) || 0),
-                }))
-              }
-              className="h-9 w-full rounded-lg border border-[#334155] bg-[#0c121f] px-3 font-mono-num text-sm text-[#f1f5f9] focus-visible:outline-2 focus-visible:outline-[#38bdf8]"
-            />
-          </div>
-        </div>
-      </section>
-
-      {/* Parameter Stability & Sharpe Cards */}
-      <section aria-label="Walk-Forward Validation Metrics">
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
-          <div className="quant-card p-4">
-            <p className="text-xs font-medium text-[#94a3b8]">Parameter Stability Score</p>
-            <div className="mt-2 font-mono-num text-2xl font-semibold text-[#6ee7b7]">
-              <NumberFlow
-                value={summary.parameterStabilityPct}
-                suffix="%"
-                format={{ maximumFractionDigits: 1 }}
+        <CardContent className="space-y-5">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-muted-foreground">
+                Trading Pair
+              </label>
+              <Select
+                value={params.symbol}
+                onValueChange={(symbol) => setParams((p) => ({ ...p, symbol }))}
+                options={SYMBOL_OPTIONS}
+                ariaLabel="Walk-Forward Trading Pair"
+                className="w-full"
               />
             </div>
-            <p className="mt-1 text-xs text-[#94a3b8]">IS/OOS dispersion guard</p>
-          </div>
 
-          <div className="quant-card p-4">
-            <p className="text-xs font-medium text-[#94a3b8]">Stitched OOS Sharpe</p>
-            <div className="mt-2 font-mono-num text-2xl font-semibold text-[#7dd3fc]">
-              <NumberFlow
-                value={summary.oosSharpe}
-                format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-muted-foreground">
+                Candle Interval
+              </label>
+              <Select
+                value={params.period}
+                onValueChange={(period) =>
+                  setParams((p) => ({
+                    ...p,
+                    period: period as WalkForwardParams["period"],
+                  }))
+                }
+                options={PERIOD_OPTIONS}
+                ariaLabel="Walk-Forward Candle Interval"
+                className="w-full"
               />
             </div>
-            <p className="mt-1 font-mono-num text-xs text-[#94a3b8]">
-              In-Sample {summary.isSharpe.toFixed(2)}
-            </p>
-          </div>
 
-          <div className="quant-card p-4">
-            <p className="text-xs font-medium text-[#94a3b8]">Stitched OOS ROI</p>
-            <div className="mt-2 font-mono-num text-2xl font-semibold text-[#6ee7b7]">
-              <NumberFlow
-                value={summary.oosRoiPct}
-                suffix="%"
-                format={{ signDisplay: "always", maximumFractionDigits: 2 }}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-medium text-muted-foreground">
+                IS / OOS Split
+              </label>
+              <Select
+                value={String(params.trainRatioPct)}
+                onValueChange={(val) =>
+                  setParams((p) => ({ ...p, trainRatioPct: Number(val) }))
+                }
+                options={TRAIN_SPLIT_OPTIONS}
+                ariaLabel="In-Sample vs Out-of-Sample Split"
+                className="w-full"
               />
             </div>
-            <p className="mt-1 font-mono-num text-xs text-[#94a3b8]">
-              {summary.totalOosTrades} OOS executions
-            </p>
-          </div>
 
-          <div className="quant-card p-4">
-            <p className="text-xs font-medium text-[#94a3b8]">Profit Factor (OOS)</p>
-            <div className="mt-2 font-mono-num text-2xl font-semibold text-[#f1f5f9]">
-              <NumberFlow
-                value={summary.profitFactor}
-                format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="wf-initial-cap"
+                className="block text-xs font-medium text-muted-foreground"
+              >
+                Initial Capital (USDT)
+              </label>
+              <input
+                id="wf-initial-cap"
+                type="number"
+                min={100}
+                step={100}
+                value={params.initialCapital}
+                onChange={(e) =>
+                  setParams((p) => ({
+                    ...p,
+                    initialCapital: Math.max(100, Number(e.target.value) || 100),
+                  }))
+                }
+                className="h-8 w-full rounded-md border border-input bg-background px-3 font-mono-num text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
-            <p className="mt-1 text-xs text-[#94a3b8]">Gross win / loss ratio</p>
-          </div>
 
-          <div className="quant-card p-4">
-            <p className="text-xs font-medium text-[#94a3b8]">Max OOS Drawdown</p>
-            <div className="mt-2 font-mono-num text-2xl font-semibold text-[#fcd34d]">
-              <NumberFlow
-                value={summary.oosMaxDrawdownPct}
-                suffix="%"
-                format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+            <div className="space-y-1.5">
+              <label
+                htmlFor="wf-monthly-dca"
+                className="block text-xs font-medium text-muted-foreground"
+              >
+                Monthly DCA (USDT)
+              </label>
+              <input
+                id="wf-monthly-dca"
+                type="number"
+                min={0}
+                step={50}
+                value={params.monthlyAddition}
+                onChange={(e) =>
+                  setParams((p) => ({
+                    ...p,
+                    monthlyAddition: Math.max(0, Number(e.target.value) || 0),
+                  }))
+                }
+                className="h-8 w-full rounded-md border border-input bg-background px-3 font-mono-num text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
-            <p className="mt-1 text-xs text-[#94a3b8]">Worst rolling fold peak-trough</p>
           </div>
-        </div>
-      </section>
 
-      {/* Stitched OOS vs IS Equity Curve */}
-      <section className="quant-card p-5 min-w-0">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-[#f1f5f9]">
-              Stitched Out-of-Sample vs In-Sample Equity Curve
-            </h2>
-            <p className="mt-0.5 text-xs text-[#94a3b8]">
-              {summary.symbol} ({summary.period}) rolling walk-forward validation across{" "}
-              {summary.folds.length} anchored folds
-            </p>
+          <Separator />
+
+          {/* Horizontal Summary Strip (NO 5-card grid) */}
+          <div className="grid grid-cols-2 gap-4 lg:flex lg:items-stretch lg:gap-0">
+            <div className="flex-1 lg:pr-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Parameter Stability
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-emerald-600 dark:text-emerald-400">
+                <NumberFlow
+                  locales="en-US"
+                  value={summary.parameterStabilityPct}
+                  suffix="%"
+                  format={{ maximumFractionDigits: 1 }}
+                />
+              </p>
+              <p className="text-[11px] text-muted-foreground">IS/OOS dispersion guard</p>
+            </div>
+
+            <Separator orientation="vertical" className="hidden h-auto lg:block" />
+
+            <div className="flex-1 lg:px-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Stitched OOS Sharpe
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-foreground">
+                <NumberFlow
+                  locales="en-US"
+                  value={summary.oosSharpe}
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              </p>
+              <p className="font-mono-num text-[11px] text-muted-foreground">
+                In-Sample {summary.isSharpe.toFixed(2)}
+              </p>
+            </div>
+
+            <Separator orientation="vertical" className="hidden h-auto lg:block" />
+
+            <div className="flex-1 lg:px-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Stitched OOS ROI
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-emerald-600 dark:text-emerald-400">
+                <NumberFlow
+                  locales="en-US"
+                  value={summary.oosRoiPct}
+                  suffix="%"
+                  format={{ signDisplay: "always", maximumFractionDigits: 2 }}
+                />
+              </p>
+              <p className="font-mono-num text-[11px] text-muted-foreground">
+                {summary.totalOosTrades} OOS executions
+              </p>
+            </div>
+
+            <Separator orientation="vertical" className="hidden h-auto lg:block" />
+
+            <div className="flex-1 lg:px-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Profit Factor (OOS)
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-foreground">
+                <NumberFlow
+                  locales="en-US"
+                  value={summary.profitFactor}
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              </p>
+              <p className="text-[11px] text-muted-foreground">Gross win / loss ratio</p>
+            </div>
+
+            <Separator orientation="vertical" className="hidden h-auto lg:block" />
+
+            <div className="flex-1 lg:pl-5">
+              <p className="text-[11px] font-medium text-muted-foreground">
+                Max OOS Drawdown
+              </p>
+              <p className="mt-1 font-mono-num text-xl font-semibold text-amber-600 dark:text-amber-400">
+                <NumberFlow
+                  locales="en-US"
+                  value={summary.oosMaxDrawdownPct}
+                  suffix="%"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                Worst rolling peak-trough
+              </p>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-4 text-xs">
-            <span className="flex items-center gap-2 text-[#cbd5e1]">
-              <span className="h-2.5 w-2.5 rounded-sm bg-[#34d399]" aria-hidden="true" />
-              OOS Stitched
+        </CardContent>
+      </Card>
+
+      {/* Rolling IS vs OOS BarChart */}
+      <Card className="min-w-0">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3 space-y-0">
+          <div className="space-y-1">
+            <CardTitle>Rolling In-Sample vs Out-of-Sample Return (%)</CardTitle>
+            <CardDescription>
+              {summary.symbol} ({summary.period}) across {summary.folds.length} rolling walk-forward folds
+            </CardDescription>
+          </div>
+          <div className="flex items-center gap-4 text-xs">
+            <span className="flex items-center gap-1.5 text-muted-foreground">
+              <span className="h-2.5 w-2.5 rounded-xs bg-zinc-500" aria-hidden="true" />
+              In-Sample ROI %
             </span>
-            <span className="flex items-center gap-2 text-[#cbd5e1]">
-              <span className="h-2.5 w-2.5 rounded-sm bg-[#38bdf8]" aria-hidden="true" />
-              In-Sample Fit
-            </span>
-            <span className="flex items-center gap-2 text-[#94a3b8]">
-              <span className="h-2.5 w-2.5 rounded-sm bg-[#64748b]" aria-hidden="true" />
-              DCA Buy & Hold
+            <span className="flex items-center gap-1.5 text-foreground">
+              <span className="h-2.5 w-2.5 rounded-xs bg-emerald-500" aria-hidden="true" />
+              Out-of-Sample ROI %
             </span>
           </div>
-        </div>
+        </CardHeader>
 
-        <div className="mt-4 h-[310px] w-full min-w-0">
-          <ResponsiveContainer width="100%" height="100%">
-            <LineChart
-              data={summary.curve}
-              margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
-            >
-              <CartesianGrid stroke="#1e293b" strokeDasharray="3 3" vertical={false} />
-              <XAxis
-                dataKey="step"
-                stroke="#94a3b8"
-                tick={{ fill: "#94a3b8", fontSize: 11 }}
-                axisLine={{ stroke: "#1e293b" }}
-                tickLine={false}
-              />
-              <YAxis
-                stroke="#94a3b8"
-                tick={{ fill: "#94a3b8", fontSize: 11 }}
-                axisLine={false}
-                tickLine={false}
-                tickFormatter={(val: number) => `$${val.toFixed(0)}`}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: "#101726",
-                  border: "1px solid #334155",
-                  borderRadius: "0.5rem",
-                  color: "#f1f5f9",
-                  fontSize: "12px",
-                }}
-                formatter={(val, name) => [
-                  formatCurrency(Number(val ?? 0)),
-                  name === "oosStitchedEquity"
-                    ? "OOS Stitched"
-                    : name === "inSampleEquity"
-                    ? "In-Sample"
-                    : "DCA Buy & Hold",
-                ]}
-              />
-              <Line
-                type="monotone"
-                dataKey="buyHoldEquity"
-                stroke="#64748b"
-                strokeWidth={1.75}
-                strokeDasharray="4 4"
-                dot={false}
-              />
-              <Line
-                type="monotone"
-                dataKey="inSampleEquity"
-                stroke="#38bdf8"
-                strokeWidth={2}
-                dot={{ r: 3, fill: "#38bdf8" }}
-              />
-              <Line
-                type="monotone"
-                dataKey="oosStitchedEquity"
-                stroke="#34d399"
-                strokeWidth={2.5}
-                dot={{ r: 3.5, fill: "#34d399" }}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        </div>
-      </section>
-
-      {/* Fold-by-Fold IS -> OOS Table */}
-      <section className="quant-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-base font-semibold text-[#f1f5f9]">
-              Fold-by-Fold IS -&gt; OOS Breakdown
-            </h2>
-            <p className="mt-0.5 text-xs text-[#94a3b8]">
-              Anchors optimal EMA/RSI parameters from in-sample window onto unseen out-of-sample
-              bars
-            </p>
+        <CardContent>
+          <div className="h-[300px] w-full min-w-0">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart
+                data={summary.folds}
+                margin={{ top: 10, right: 16, left: 0, bottom: 0 }}
+              >
+                <CartesianGrid
+                  stroke="var(--border)"
+                  strokeDasharray="3 3"
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="windowLabel"
+                  stroke="var(--muted-foreground)"
+                  tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+                  axisLine={{ stroke: "var(--border)" }}
+                  tickLine={false}
+                />
+                <YAxis
+                  stroke="var(--muted-foreground)"
+                  tick={{ fill: "var(--muted-foreground)", fontSize: 11 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(val: number) => `${val}%`}
+                />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: "var(--popover)",
+                    border: "1px solid var(--border)",
+                    borderRadius: "0.5rem",
+                    color: "var(--popover-foreground)",
+                    fontSize: "12px",
+                  }}
+                  formatter={(val, name) => [
+                    `${Number(val ?? 0).toFixed(2)}%`,
+                    name === "isRoiPct" ? "In-Sample ROI" : "Out-of-Sample ROI",
+                  ]}
+                />
+                <Bar dataKey="isRoiPct" fill="#71717a" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="oosRoiPct" fill="#10b981" radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
           </div>
-          <span className="font-mono-num text-xs text-[#94a3b8]">
-            {summary.folds.length} validation folds
+        </CardContent>
+      </Card>
+
+      {/* Ranked Parameter Table */}
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 space-y-0">
+          <div className="space-y-1">
+            <CardTitle>Ranked Parameter Sweep Results</CardTitle>
+            <CardDescription>
+              Walk-forward parameter sets ordered by out-of-sample Sharpe ratio and IS/OOS stability
+            </CardDescription>
+          </div>
+          <span className="font-mono-num text-xs text-muted-foreground">
+            {rankedFolds.length} ranked folds
           </span>
-        </div>
-
-        <ResponsiveTable
-          caption="Walk-Forward Optimization Fold-by-Fold Breakdown"
-          captionId="wf-folds-caption"
-          columns={foldColumns}
-          rows={summary.folds}
-          getRowKey={(row) => row.fold}
-        />
-      </section>
+        </CardHeader>
+        <CardContent className="p-0">
+          <Table>
+            <TableHeader>
+              <TableRow className="hover:bg-transparent">
+                <TableHead>Rank</TableHead>
+                <TableHead>Fold / Window</TableHead>
+                <TableHead>Optimal Parameters</TableHead>
+                <TableHead className="text-right">IS ROI</TableHead>
+                <TableHead className="text-right">OOS ROI</TableHead>
+                <TableHead className="text-right">IS &rarr; OOS Sharpe</TableHead>
+                <TableHead className="text-right">OOS Max DD</TableHead>
+                <TableHead className="text-right">Win Rate</TableHead>
+                <TableHead className="text-right">Stability</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {rankedFolds.map((row, idx) => (
+                <TableRow key={row.fold}>
+                  <TableCell className="font-mono-num">
+                    <Badge variant={idx === 0 ? "success" : "outline"}>
+                      #{idx + 1}
+                    </Badge>
+                  </TableCell>
+                  <TableCell className="font-mono-num font-medium text-foreground">
+                    Fold {row.fold} ({row.windowLabel})
+                  </TableCell>
+                  <TableCell className="font-mono-num text-muted-foreground">
+                    EMA({row.bestEmaFast}) / RSI({row.bestRsiLower})
+                  </TableCell>
+                  <TableCell className="text-right font-mono-num text-muted-foreground">
+                    +{row.isRoiPct.toFixed(2)}%
+                  </TableCell>
+                  <TableCell
+                    className={cn(
+                      "text-right font-mono-num font-semibold",
+                      row.oosRoiPct >= 0
+                        ? "text-emerald-600 dark:text-emerald-400"
+                        : "text-rose-600 dark:text-rose-400"
+                    )}
+                  >
+                    {row.oosRoiPct >= 0
+                      ? `+${row.oosRoiPct.toFixed(2)}%`
+                      : `${row.oosRoiPct.toFixed(2)}%`}
+                  </TableCell>
+                  <TableCell className="text-right font-mono-num text-foreground">
+                    {row.isSharpe.toFixed(2)} &rarr; {row.oosSharpe.toFixed(2)}
+                  </TableCell>
+                  <TableCell className="text-right font-mono-num text-amber-600 dark:text-amber-400">
+                    {row.oosMaxDrawdownPct.toFixed(2)}%
+                  </TableCell>
+                  <TableCell className="text-right font-mono-num text-muted-foreground">
+                    {row.winRatePct.toFixed(1)}%
+                  </TableCell>
+                  <TableCell className="text-right font-mono-num font-semibold text-emerald-600 dark:text-emerald-400">
+                    {row.stabilityScore.toFixed(1)}%
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        </CardContent>
+      </Card>
     </div>
   );
 }

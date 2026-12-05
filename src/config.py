@@ -13,6 +13,7 @@ class Settings(BaseSettings):
         env_file_encoding="utf-8",
         extra="ignore",
         case_sensitive=False,
+        populate_by_name=True,
     )
 
     binance_key: str = Field(default="")
@@ -49,6 +50,19 @@ class Settings(BaseSettings):
 
     data_dir: str = Field(default=".data")
     log_level: str = Field(default="INFO")
+
+    metrics_enabled: bool = Field(default=True, alias="METRICS_ENABLED")
+    otel_service_name: str = Field(default="binance-trading-bot", alias="OTEL_SERVICE_NAME")
+    otel_exporter_otlp_endpoint: str = Field(default="", alias="OTEL_EXPORTER_OTLP_ENDPOINT")
+    cors_allowed_origins: str = Field(
+        default="http://localhost:3000,http://127.0.0.1:3000",
+        alias="CORS_ALLOWED_ORIGINS",
+    )
+
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Return non-empty stripped CORS origins parsed from `cors_allowed_origins`."""
+        return [origin.strip() for origin in self.cors_allowed_origins.split(",") if origin.strip()]
 
 
 @lru_cache(maxsize=1)

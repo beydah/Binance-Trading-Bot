@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import hmac
 import inspect
+import math
+import re
+import secrets
 from typing import Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Security, status
-from fastapi.security import APIKeyHeader
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.bot import handlers
@@ -32,8 +34,33 @@ try:
 except ImportError:  # pragma: no cover - optional when exchange adapter module is unavailable
     exchange_adapter = None  # type: ignore[assignment]
 
-api_router = APIRouter(prefix="/api/v1", tags=["trading"])
 _api_key_header = APIKeyHeader(name="X-API-Key", auto_error=False)
+_bearer_scheme = HTTPBearer(auto_error=False)
+
+_SYMBOL_RE = re.compile(r"^[A-Z0-9]{2,12}([/_-][A-Z0-9]{2,12})?\Z")
+_TIMEFRAME_RE = re.compile(r"^[0-9]{1,3}[mhdwM]\Z")
+
+
+def validate_symbol(symbol: str) -> str:
+    """Validate and normalize a trading symbol, rejecting traversal or special characters."""
+    cleaned = (symbol or "").strip().upper()
+    if not _SYMBOL_RE.fullmatch(cleaned):
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid symbol format.",
+        )
+    return cleaned
+
+
+def validate_timeframe(timeframe: str) -> str:
+    """Validate a candlestick timeframe string (e.g. `1m`, `4h`, `1d`, `1M`)."""
+    cleaned = (timeframe or "").strip()
+    if not _TIMEFRAME_RE.fullmatch(cleaned):
+        raise HTTPException(
+            status_code=422,
+            detail="Invalid timeframe format.",
+        )
+    return cleaned
 
 
 def _normalize_base_coin(symbol: str) -> str:
@@ -97,6 +124,7 @@ def _call_walk_forward_optimization(
     in_sample_bars: int,
     out_of_sample_bars: int,
     initial_capital: float,
+    param_grid: dict[str, list[int]] | None = None,
 ) -> dict[str, Any]:
     """Invoke `run_walk_forward_optimization` supporting `symbol` or `coin` first arg."""
     fn = opt_mod.run_walk_forward_optimization
@@ -112,6 +140,9 @@ def _call_walk_forward_optimization(
         params = {}
 
     has_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    if param_grid is not None and ("param_grid" in params or has_var_kw):
+        kwargs["param_grid"] = param_grid
+
     if "symbol" in params or has_var_kw or not params:
         kwargs = {"symbol": symbol, **kwargs}
     elif "coin" in params:
@@ -122,18 +153,29 @@ def _call_walk_forward_optimization(
     return fn(**kwargs)
 
 
-def verify_api_key(api_key: str | None = Security(_api_key_header)) -> None:
-    """Validate the `X-API-Key` header using constant-time comparison when configured."""
+def verify_api_key(
+    api_key: str | None = Security(_api_key_header),
+    bearer: HTTPAuthorizationCredentials | None = Security(_bearer_scheme),
+) -> None:
+    """Validate `X-API-Key` or Bearer token using constant-time comparison when configured."""
     expected_key = get_settings().api_secret_key
     if not expected_key:
         return
-    if not api_key or not hmac.compare_digest(
-        api_key.encode("utf-8"), expected_key.encode("utf-8")
+    provided = api_key if api_key is not None else (bearer.credentials if bearer else None)
+    if not provided or not secrets.compare_digest(
+        provided.encode("utf-8"), expected_key.encode("utf-8")
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing X-API-Key header",
         )
+
+
+api_router = APIRouter(
+    prefix="/api/v1",
+    tags=["trading"],
+    dependencies=[Depends(verify_api_key)],
+)
 
 
 # region Pydantic Schemas
@@ -208,6 +250,15 @@ class BacktestOptimizeRequest(BaseModel):
     in_sample_bars: int = Field(default=160, gt=0, description="In-sample candle count per fold")
     out_of_sample_bars: int = Field(default=60, gt=0, description="Out-of-sample candle count per fold")
     initial_capital: float = Field(default=1000.0, gt=0, description="Starting capital in USDT")
+    param_grid: dict[str, list[int]] | None = Field(
+        default=None,
+        description="Optional parameter grid overrides (capped at 64 combinations)",
+    )
+    folds: int | None = Field(
+        default=None,
+        ge=1,
+        description="Optional walk-forward fold limit (capped at 10)",
+    )
 
 
 class BacktestResponse(BaseModel):
@@ -396,8 +447,10 @@ def get_market_analysis(
     interval: str = Query(default="1h", min_length=1),
 ) -> MarketAnalysisResponse:
     """Compute technical indicator snapshot and Golden Five signal for `symbol`."""
+    clean_symbol = validate_symbol(symbol)
+    clean_interval = validate_timeframe(interval)
     try:
-        result = market_data_service.analyze_coin(symbol, interval=interval)
+        result = market_data_service.analyze_coin(clean_symbol, interval=clean_interval)
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except ValueError as exc:
@@ -412,11 +465,13 @@ def get_market_analysis(
 )
 def evaluate_ai_signal(payload: AISignalRequest) -> AISignalResponse:
     """Evaluate a trading signal with Gemini and optionally execute a spot order."""
+    clean_symbol = validate_symbol(payload.symbol)
+    clean_interval = validate_timeframe(payload.interval)
     svc = _get_gemini_service()
     try:
         result = svc.evaluate_coin_signal(
-            symbol=payload.symbol,
-            interval=payload.interval,
+            symbol=clean_symbol,
+            interval=clean_interval,
             execute=payload.execute,
             usdt_amount=payload.usdt_amount,
         )
@@ -430,10 +485,12 @@ def evaluate_ai_signal(payload: AISignalRequest) -> AISignalResponse:
 @api_router.post("/backtest", response_model=BacktestResponse)
 def run_coin_backtest(payload: BacktestRequest) -> BacktestResponse:
     """Run a vectorized Golden Five strategy backtest for `payload.symbol`."""
+    clean_symbol = validate_symbol(payload.symbol)
+    clean_period = validate_timeframe(payload.period)
     try:
         result = strategy.run_backtest(
-            coin=payload.symbol,
-            period=payload.period,
+            coin=clean_symbol,
+            period=clean_period,
             initial_capital=payload.initial_capital,
             monthly_addition=payload.monthly_addition,
         )
@@ -491,7 +548,7 @@ def get_coinlist() -> CoinlistResponse:
 )
 def update_coinlist(payload: CoinlistUpdateRequest) -> CoinlistResponse:
     """Replace the persisted watchlist symbols in `coinlist.txt`."""
-    cleaned = [coin.upper().strip() for coin in payload.coins if coin and coin.strip()]
+    cleaned = [validate_symbol(coin) for coin in payload.coins if coin and coin.strip()]
     storage.save_coinlist(cleaned)
     return CoinlistResponse(coins=cleaned, count=len(cleaned))
 
@@ -503,8 +560,9 @@ def update_coinlist(payload: CoinlistUpdateRequest) -> CoinlistResponse:
 )
 def create_market_order(payload: MarketOrderRequest) -> MarketOrderResponse:
     """Place a spot market BUY or SELL order."""
+    clean_symbol = validate_symbol(payload.symbol)
     result = trading_service.place_market_order(
-        coin=payload.symbol,
+        coin=clean_symbol,
         side=payload.side,
         quantity=payload.quantity,
         usdt_amount=payload.usdt_amount,
@@ -532,7 +590,8 @@ def create_market_order(payload: MarketOrderRequest) -> MarketOrderResponse:
 )
 def create_stop_loss(payload: StopLossRequest) -> StopLossResponse:
     """Place a STOP_LOSS_LIMIT sell order for the current wallet balance of `symbol`."""
-    base_coin = _normalize_base_coin(payload.symbol)
+    clean_symbol = validate_symbol(payload.symbol)
+    base_coin = _normalize_base_coin(clean_symbol)
     placed = bool(trading_service.place_stop_loss(base_coin))
     return StopLossResponse(
         symbol=f"{base_coin}USDT",
@@ -548,7 +607,8 @@ def create_stop_loss(payload: StopLossRequest) -> StopLossResponse:
 )
 def delete_stop_loss(symbol: str) -> StopLossResponse:
     """Cancel an active STOP_LOSS_LIMIT sell order for `symbol`."""
-    base_coin = _normalize_base_coin(symbol)
+    clean_symbol = validate_symbol(symbol)
+    base_coin = _normalize_base_coin(clean_symbol)
     removed = bool(trading_service.remove_stop_loss(base_coin))
     return StopLossResponse(
         symbol=f"{base_coin}USDT",
@@ -564,8 +624,9 @@ def delete_stop_loss(symbol: str) -> StopLossResponse:
 )
 def create_oco_order(payload: OCOOrderRequest) -> OCOOrderResponse:
     """Place a spot OCO SELL order with take-profit and trailing stop-loss delta."""
+    clean_symbol = validate_symbol(payload.symbol)
     result = trading_service.place_oco_order(
-        coin=payload.symbol,
+        coin=clean_symbol,
         quantity=payload.quantity,
         usdt_amount=payload.usdt_amount,
         take_profit_price=payload.take_profit_price,
@@ -600,8 +661,9 @@ def delete_oco_order(
     order_list_id: int | None = Query(default=None),
 ) -> OCOOrderResponse:
     """Cancel an active spot OCO order list for `symbol`."""
+    clean_symbol = validate_symbol(symbol)
     result = trading_service.cancel_oco_order(
-        coin=symbol,
+        coin=clean_symbol,
         order_list_id=order_list_id,
     )
     if not isinstance(result, dict):
@@ -643,7 +705,8 @@ def get_ledger_orders(
     symbol: str | None = Query(default=None),
 ) -> dict[str, Any]:
     """Return recent order execution records from the SQL ledger."""
-    orders = ledger.get_recent_orders(limit=limit, symbol=symbol)
+    clean_symbol = validate_symbol(symbol) if symbol is not None and symbol.strip() else None
+    orders = ledger.get_recent_orders(limit=limit, symbol=clean_symbol)
     return {
         "orders": orders,
         "count": len(orders),
@@ -682,8 +745,9 @@ def start_websocket_streams(
     payload: StreamStartRequest | None = Body(default=None),
 ) -> dict[str, Any]:
     """Start Binance WebSocket kline and optional user-data streams."""
-    symbols = payload.symbols if payload is not None else None
-    interval = payload.interval if payload is not None else "1m"
+    raw_symbols = payload.symbols if payload is not None else None
+    symbols = [validate_symbol(s) for s in raw_symbols] if raw_symbols is not None else None
+    interval = validate_timeframe(payload.interval if payload is not None else "1m")
     include_user = payload.include_user_stream if payload is not None else True
     return websocket_service.start_streams(
         symbols=symbols,
@@ -704,15 +768,50 @@ def stop_websocket_streams() -> dict[str, Any]:
 @api_router.post("/backtest/optimize")
 def optimize_backtest(payload: BacktestOptimizeRequest) -> dict[str, Any]:
     """Run walk-forward Golden Five parameter optimization for `payload.symbol`."""
+    clean_symbol = validate_symbol(payload.symbol)
+    clean_period = validate_timeframe(payload.period)
+
+    if payload.folds is not None and payload.folds > 10:
+        raise HTTPException(
+            status_code=422,
+            detail="Parameter grid exceeds maximum 64 combinations per request.",
+        )
+
+    required_bars = max(360, int(payload.in_sample_bars) + int(payload.out_of_sample_bars) * 3)
+    implied_folds = (
+        max(1, (required_bars - int(payload.in_sample_bars)) // int(payload.out_of_sample_bars))
+        if required_bars >= int(payload.in_sample_bars) + int(payload.out_of_sample_bars)
+        else 1
+    )
+    if implied_folds > 10:
+        raise HTTPException(
+            status_code=422,
+            detail="Parameter grid exceeds maximum 64 combinations per request.",
+        )
+
+    if payload.param_grid is not None:
+        if not payload.param_grid:
+            raise HTTPException(
+                status_code=422,
+                detail="Parameter grid exceeds maximum 64 combinations per request.",
+            )
+        total_combinations = math.prod(len(vals) for vals in payload.param_grid.values())
+        if total_combinations <= 0 or total_combinations > 64:
+            raise HTTPException(
+                status_code=422,
+                detail="Parameter grid exceeds maximum 64 combinations per request.",
+            )
+
     opt_mod = _get_optimizer_module()
     try:
         result = _call_walk_forward_optimization(
             opt_mod,
-            symbol=payload.symbol,
-            period=payload.period,
+            symbol=clean_symbol,
+            period=clean_period,
             in_sample_bars=payload.in_sample_bars,
             out_of_sample_bars=payload.out_of_sample_bars,
             initial_capital=payload.initial_capital,
+            param_grid=payload.param_grid,
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
@@ -742,14 +841,15 @@ def get_supported_exchanges() -> dict[str, Any]:
 @api_router.get("/exchanges/{exchange_id}/ticker/{symbol}")
 def get_exchange_ticker(exchange_id: str, symbol: str) -> dict[str, Any]:
     """Fetch normalized spot ticker data for `symbol` from `exchange_id`."""
+    clean_symbol = validate_symbol(symbol)
     adapter_mod = _get_exchange_adapter_module()
     try:
         adapter = adapter_mod.get_exchange_adapter(exchange_id)
-        ticker = adapter.fetch_ticker(symbol)
+        ticker = adapter.fetch_ticker(clean_symbol)
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     if isinstance(ticker, dict):
         return ticker
-    return {"exchange_id": exchange_id, "symbol": symbol, "ticker": ticker}
+    return {"exchange_id": exchange_id, "symbol": clean_symbol, "ticker": ticker}

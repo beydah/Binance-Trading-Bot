@@ -11,6 +11,7 @@ from binance import ThreadedWebsocketManager
 
 from src.config import settings
 from src.data import storage as STORE
+from src.services import telemetry
 from src.utils.logger import LOGGER
 
 
@@ -171,6 +172,8 @@ class RealtimeStreamManager:
                 self.running = False
                 self.mode = "stopped"
                 self.subscribed_streams = []
+                telemetry.set_ws_active_streams("kline", 0)
+                telemetry.set_ws_active_streams("user", 0)
                 raise
 
             now = time.time()
@@ -182,6 +185,11 @@ class RealtimeStreamManager:
             self.interval = interval
             self.include_user_stream = bool(include_user_stream)
             self.last_activity_ts = now
+
+            kline_streams = sum(1 for stream in subscribed if "user" not in stream.lower())
+            user_streams = len(subscribed) - kline_streams
+            telemetry.set_ws_active_streams("kline", kline_streams)
+            telemetry.set_ws_active_streams("user", user_streams)
 
             LOGGER.info(
                 "WebSocket streams started (mode=%s, streams=%s)",
@@ -198,6 +206,8 @@ class RealtimeStreamManager:
             self.running = False
             self.mode = "stopped"
             self.subscribed_streams = []
+            telemetry.set_ws_active_streams("kline", 0)
+            telemetry.set_ws_active_streams("user", 0)
             return self.get_status()
 
     def handle_kline_message(self, msg: dict[str, Any]) -> None:
@@ -388,6 +398,9 @@ class RealtimeStreamManager:
             )
             self.reconnect_count += 1
             self.last_activity_ts = current_time
+            telemetry.record_ws_reconnect("kline")
+            if self.mode == "authenticated":
+                telemetry.record_ws_reconnect("user")
             return True
 
     def get_cached_price(

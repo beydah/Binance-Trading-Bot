@@ -1,6 +1,8 @@
 """Order execution and stop-loss management service."""
 
+import time
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from typing import Any
 
 from src.config import get_settings
@@ -10,6 +12,7 @@ from src.data import ledger
 from src.data import storage as STORE
 from src.services import binance_service as API
 from src.services import market_data_service as DATA
+from src.services import telemetry
 from src.trading.risk_manager import RISK_MANAGER
 from src.utils.logger import LOGGER
 
@@ -35,12 +38,15 @@ def place_market_order(
     usdt_amount: float | None = None,
 ) -> dict[str, Any]:
     """Place a spot market BUY or SELL order with `stepSize` + `minNotional` alignment and trade logging."""
+    start_time = time.perf_counter()
     base_coin, symbol = _normalize_coin(coin)
     normalized_side = side.upper().strip()
     if normalized_side not in ("BUY", "SELL"):
+        telemetry.record_order_execution(symbol, normalized_side, "MARKET", "REJECTED", time.perf_counter() - start_time)
         return {"success": False, "symbol": symbol, "side": normalized_side, "error": f"Invalid order side: {side}"}
 
     if (quantity is None or quantity <= 0) and (usdt_amount is None or usdt_amount <= 0):
+        telemetry.record_order_execution(symbol, normalized_side, "MARKET", "REJECTED", time.perf_counter() - start_time)
         return {
             "success": False,
             "symbol": symbol,
@@ -56,6 +62,7 @@ def place_market_order(
         )
         if not check.get("allowed", False):
             LOGGER.warning(f"MARKET BUY blocked by risk manager for {symbol}: {check.get('reason')}")
+            telemetry.record_order_execution(symbol, normalized_side, "MARKET", "BLOCKED", time.perf_counter() - start_time)
             return {
                 "success": False,
                 "executed": False,
@@ -66,40 +73,68 @@ def place_market_order(
             }
 
     try:
-        filters = API.get_symbol_filters(base_coin)
-        price = API.get_ticker_price(base_coin)
-        if price <= 0:
-            return {"success": False, "symbol": symbol, "side": normalized_side, "error": "Invalid ticker price"}
+        with telemetry.trace_operation(
+            "order.market",
+            {"symbol": symbol, "side": normalized_side},
+        ):
+            filters = API.get_symbol_filters(base_coin)
+            price = API.get_ticker_price(base_coin)
+            if price <= 0:
+                telemetry.record_order_execution(symbol, normalized_side, "MARKET", "REJECTED", time.perf_counter() - start_time)
+                return {"success": False, "symbol": symbol, "side": normalized_side, "error": "Invalid ticker price"}
 
-        raw_qty = float(quantity) if quantity is not None else CALC.F_Find_Coin_Quantity(float(usdt_amount), price)
-        aligned_qty = CALC.align_order_quantity(
-            quantity=raw_qty,
-            min_qty=filters["min_qty"],
-            max_qty=filters["max_qty"],
-            step_size=filters.get("step_size"),
-            min_notional=filters.get("min_notional"),
-            price=price,
-        )
-        if aligned_qty is None:
+            raw_qty = float(quantity) if quantity is not None else CALC.F_Find_Coin_Quantity(float(usdt_amount), price)
+            aligned_qty = CALC.align_order_quantity(
+                quantity=raw_qty,
+                min_qty=filters["min_qty"],
+                max_qty=filters["max_qty"],
+                step_size=filters.get("step_size"),
+                min_notional=filters.get("min_notional"),
+                price=price,
+            )
+            if aligned_qty is None:
+                telemetry.record_order_execution(symbol, normalized_side, "MARKET", "REJECTED", time.perf_counter() - start_time)
+                return {
+                    "success": False,
+                    "symbol": symbol,
+                    "side": normalized_side,
+                    "error": "Order quantity failed exchange filter alignment (minQty/maxQty/stepSize/minNotional)",
+                }
+
+            client = API.F_Get_Binance()
+            if client is None:
+                telemetry.record_order_execution(symbol, normalized_side, "MARKET", "FAILED", time.perf_counter() - start_time)
+                return {"success": False, "symbol": symbol, "side": normalized_side, "error": "Binance client is not initialized"}
+
+            order = client.order_market(symbol=symbol, side=normalized_side, quantity=aligned_qty)
+            executed_usdt = round(float(aligned_qty) * float(price), 4)
+            order_id = str(order.get("orderId", "")) if isinstance(order, dict) else ""
+            status = str(order.get("status", "FILLED")) if isinstance(order, dict) else "FILLED"
+
+            STORE.save_trade(
+                {
+                    "timestamp": datetime.now(timezone.utc).isoformat(),
+                    "symbol": symbol,
+                    "side": normalized_side,
+                    "quantity": aligned_qty,
+                    "price": float(price),
+                    "usdt_amount": executed_usdt,
+                    "order_id": order_id,
+                    "status": status,
+                }
+            )
+            telemetry.record_order_execution(
+                symbol,
+                normalized_side,
+                "MARKET",
+                status,
+                time.perf_counter() - start_time,
+            )
+            LOGGER.info(f"MARKET {normalized_side} executed: {aligned_qty} {symbol}")
+
             return {
-                "success": False,
-                "symbol": symbol,
-                "side": normalized_side,
-                "error": "Order quantity failed exchange filter alignment (minQty/maxQty/stepSize/minNotional)",
-            }
-
-        client = API.F_Get_Binance()
-        if client is None:
-            return {"success": False, "symbol": symbol, "side": normalized_side, "error": "Binance client is not initialized"}
-
-        order = client.order_market(symbol=symbol, side=normalized_side, quantity=aligned_qty)
-        executed_usdt = round(float(aligned_qty) * float(price), 4)
-        order_id = str(order.get("orderId", "")) if isinstance(order, dict) else ""
-        status = str(order.get("status", "FILLED")) if isinstance(order, dict) else "FILLED"
-
-        STORE.save_trade(
-            {
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "success": True,
+                "executed": True,
                 "symbol": symbol,
                 "side": normalized_side,
                 "quantity": aligned_qty,
@@ -107,23 +142,10 @@ def place_market_order(
                 "usdt_amount": executed_usdt,
                 "order_id": order_id,
                 "status": status,
+                "order": order,
             }
-        )
-        LOGGER.info(f"MARKET {normalized_side} executed: {aligned_qty} {symbol}")
-
-        return {
-            "success": True,
-            "executed": True,
-            "symbol": symbol,
-            "side": normalized_side,
-            "quantity": aligned_qty,
-            "price": float(price),
-            "usdt_amount": executed_usdt,
-            "order_id": order_id,
-            "status": status,
-            "order": order,
-        }
     except Exception as e:
+        telemetry.record_order_execution(symbol, normalized_side, "MARKET", "ERROR", time.perf_counter() - start_time)
         LOGGER.error(f"MARKET {normalized_side} failed for {symbol}: {e}")
         return {"success": False, "symbol": symbol, "side": normalized_side, "error": str(e)}
 
@@ -139,10 +161,12 @@ def place_oco_order(
     trailing_delta_bips: int | None = None,
 ) -> dict[str, Any]:
     """Place a Binance Spot OCO SELL order with take-profit limit and trailing stop-loss."""
+    start_time = time.perf_counter()
     base_coin, symbol = _normalize_coin(coin)
     active_settings = get_settings()
 
     if (quantity is None or quantity <= 0) and (usdt_amount is None or usdt_amount <= 0):
+        telemetry.record_order_execution(symbol, "SELL", "OCO", "REJECTED", time.perf_counter() - start_time)
         return {
             "success": False,
             "symbol": symbol,
@@ -155,6 +179,7 @@ def place_oco_order(
         else int(active_settings.default_trailing_delta_bips)
     )
     if bips < 10 or bips > 2000:
+        telemetry.record_order_execution(symbol, "SELL", "OCO", "REJECTED", time.perf_counter() - start_time)
         return {
             "success": False,
             "symbol": symbol,
@@ -164,6 +189,7 @@ def place_oco_order(
     try:
         client = API.F_Get_Binance()
         if client is None:
+            telemetry.record_order_execution(symbol, "SELL", "OCO", "FAILED", time.perf_counter() - start_time)
             return {
                 "success": False,
                 "symbol": symbol,
@@ -272,6 +298,7 @@ def place_oco_order(
             take_profit_price=float(aligned_tp),
             trailing_delta_bips=bips,
         )
+        telemetry.record_order_execution(symbol, "SELL", "OCO", "NEW", time.perf_counter() - start_time)
         LOGGER.info(
             f"OCO SELL placed: {aligned_qty} {symbol} (tp={aligned_tp}, sl={aligned_stop}, delta={bips}bps)"
         )
@@ -292,6 +319,7 @@ def place_oco_order(
             "order": response,
         }
     except Exception as e:
+        telemetry.record_order_execution(symbol, "SELL", "OCO", "ERROR", time.perf_counter() - start_time)
         LOGGER.error(f"OCO order failed for {symbol}: {e}")
         return {"success": False, "symbol": symbol, "error": str(e)}
 
@@ -354,38 +382,151 @@ def cancel_oco_order(coin: str, order_list_id: int | None = None) -> dict[str, A
         }
 
 
-def execute_market_buy(p_coin: str, p_quantity: float) -> bool:
-    """Execute a spot market BUY order for `p_quantity` of `p_coin`."""
-    min_qty, max_qty = _get_qty_limits(p_coin)
-    virtual_qty = CALC.F_Virtual_Quantity("Market Buy", p_coin, p_quantity, min_qty, max_qty)
-    if virtual_qty is None:
+def _align_legacy_decimal_quantity(base_coin: str, virtual_qty: Any) -> str | None:
+    """Align a legacy order quantity string using Decimal arithmetic and optional stepSize."""
+    try:
+        qty_dec = Decimal(str(virtual_qty))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+    if not qty_dec.is_finite() or qty_dec <= 0:
+        return None
+
+    try:
+        raw_step = API.F_Get_Symbol_Info(base_coin, "stepSize")
+        if isinstance(raw_step, (str, int, float, Decimal)):
+            step_dec = Decimal(str(raw_step)).normalize()
+            if step_dec.is_finite() and step_dec > 0:
+                qty_dec = (qty_dec / step_dec).to_integral_value(rounding=ROUND_DOWN) * step_dec
+    except Exception:
+        pass
+
+    if qty_dec <= 0:
+        return None
+    normalized = qty_dec.normalize()
+    return "0" if normalized == 0 else format(normalized, "f")
+
+
+def _extract_fill_details(base_coin: str, order: Any, aligned_qty: str) -> tuple[float, float, str, str]:
+    """Extract `(price, usdt_amount, order_id, status)` safely from an exchange order payload."""
+    qty_dec = Decimal(aligned_qty)
+    qty_float = float(qty_dec)
+    price = 0.0
+    order_id = ""
+    status = "FILLED"
+
+    if isinstance(order, dict):
+        order_id = str(order.get("orderId", "") or "")
+        status = str(order.get("status", "FILLED") or "FILLED")
+        fills = order.get("fills")
+        if isinstance(fills, list) and fills and isinstance(fills[0], dict):
+            try:
+                price = float(fills[0].get("price") or 0.0)
+            except (TypeError, ValueError):
+                price = 0.0
+        if price <= 0 and order.get("price") is not None:
+            try:
+                price = float(order["price"])
+            except (TypeError, ValueError):
+                price = 0.0
+        if price <= 0 and order.get("cummulativeQuoteQty") is not None and qty_float > 0:
+            try:
+                price = float(order["cummulativeQuoteQty"]) / qty_float
+            except (TypeError, ValueError, ZeroDivisionError):
+                price = 0.0
+
+    if price <= 0:
+        try:
+            ticker_price = API.get_ticker_price(base_coin)
+            if isinstance(ticker_price, (int, float)) and not isinstance(ticker_price, bool):
+                price = float(ticker_price)
+        except Exception:
+            price = 0.0
+
+    usdt_amount = round(qty_float * price, 4) if price > 0 else 0.0
+    return price, usdt_amount, order_id, status
+
+
+def _execute_legacy_market_order(p_coin: str, p_quantity: float, side: str) -> bool:
+    """Execute a hardened spot market BUY or SELL order with risk gating and persistence."""
+    start_time = time.perf_counter()
+    base_coin, symbol = _normalize_coin(p_coin)
+
+    if not RISK_MANAGER.check_execution_allowed(side=side, symbol=symbol):
+        LOGGER.warning(f"MARKET {side} blocked by risk manager for {symbol}")
+        telemetry.record_order_execution(symbol, side, "MARKET", "BLOCKED", time.perf_counter() - start_time)
         return False
 
     try:
         client = API.F_Get_Binance()
-        client.order_market(symbol=p_coin + "USDT", side="BUY", quantity=virtual_qty)
-        LOGGER.info(f"MARKET BUY executed: {virtual_qty} {p_coin}")
+        if client is None:
+            LOGGER.error(f"MARKET {side} failed for {symbol}: Binance client is not initialized")
+            telemetry.record_order_execution(symbol, side, "MARKET", "FAILED", time.perf_counter() - start_time)
+            return False
+
+        min_qty, max_qty = _get_qty_limits(base_coin)
+        action_label = "Market Buy" if side == "BUY" else "Market Sell"
+        virtual_qty = CALC.F_Virtual_Quantity(action_label, base_coin, p_quantity, min_qty, max_qty)
+        if virtual_qty is None:
+            telemetry.record_order_execution(symbol, side, "MARKET", "REJECTED", time.perf_counter() - start_time)
+            return False
+
+        aligned_qty = _align_legacy_decimal_quantity(base_coin, virtual_qty)
+        if aligned_qty is None:
+            telemetry.record_order_execution(symbol, side, "MARKET", "REJECTED", time.perf_counter() - start_time)
+            return False
+
+        order = client.order_market(symbol=symbol, side=side, quantity=aligned_qty)
+        price, usdt_amount, order_id, status = _extract_fill_details(base_coin, order, aligned_qty)
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        try:
+            ledger.record_order_execution(
+                symbol=symbol,
+                side=side,
+                quantity=float(Decimal(aligned_qty)),
+                price=price,
+                usdt_amount=usdt_amount,
+                order_type="MARKET",
+                status=status,
+                exchange_order_id=order_id or None,
+                created_at=now_iso,
+            )
+        except Exception as exc:
+            LOGGER.warning(f"Legacy MARKET {side} ledger persistence failed: {exc}")
+
+        try:
+            STORE.save_trade(
+                {
+                    "timestamp": now_iso,
+                    "symbol": symbol,
+                    "side": side,
+                    "quantity": aligned_qty,
+                    "price": price,
+                    "usdt_amount": usdt_amount,
+                    "order_id": order_id,
+                    "status": status,
+                }
+            )
+        except Exception as exc:
+            LOGGER.warning(f"Legacy MARKET {side} CSV trade persistence failed: {exc}")
+
+        telemetry.record_order_execution(symbol, side, "MARKET", status, time.perf_counter() - start_time)
+        LOGGER.info(f"MARKET {side} executed: {aligned_qty} {base_coin}")
         return True
     except Exception as e:
-        LOGGER.error(f"MARKET BUY failed: {e}")
+        telemetry.record_order_execution(symbol, side, "MARKET", "ERROR", time.perf_counter() - start_time)
+        LOGGER.error(f"MARKET {side} failed: {e}")
         return False
+
+
+def execute_market_buy(p_coin: str, p_quantity: float) -> bool:
+    """Execute a spot market BUY order for `p_quantity` of `p_coin`."""
+    return _execute_legacy_market_order(p_coin, p_quantity, side="BUY")
 
 
 def execute_market_sell(p_coin: str, p_quantity: float) -> bool:
     """Execute a spot market SELL order for `p_quantity` of `p_coin`."""
-    min_qty, max_qty = _get_qty_limits(p_coin)
-    virtual_qty = CALC.F_Virtual_Quantity("Market Sell", p_coin, p_quantity, min_qty, max_qty)
-    if virtual_qty is None:
-        return False
-
-    try:
-        client = API.F_Get_Binance()
-        client.order_market(symbol=p_coin + "USDT", side="SELL", quantity=virtual_qty)
-        LOGGER.info(f"MARKET SELL executed: {virtual_qty} {p_coin}")
-        return True
-    except Exception as e:
-        LOGGER.error(f"MARKET SELL failed: {e}")
-        return False
+    return _execute_legacy_market_order(p_coin, p_quantity, side="SELL")
 
 
 def place_stop_loss(p_coin: str) -> bool:

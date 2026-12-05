@@ -27,6 +27,7 @@ EXPECTED_TOOLS = {
     "manage_websocket_streams",
     "optimize_strategy_parameters",
     "list_supported_exchanges",
+    "get_telemetry_summary",
 }
 
 
@@ -40,11 +41,11 @@ def _parse_tool_result(result: Any) -> dict[str, Any]:
     return json.loads(text)
 
 
-async def test_mcp_lists_all_fifteen_expected_tools() -> None:
-    """mcp.list_tools() must expose all 15 expected trading, optimization, exchange, risk, ledger, and stream tools."""
+async def test_mcp_lists_all_sixteen_expected_tools() -> None:
+    """mcp.list_tools() must expose all 16 expected trading, telemetry, optimization, exchange, risk, ledger, and stream tools."""
     tools = await mcp.list_tools()
     tool_names = {tool.name for tool in tools}
-    assert len(tool_names) == 15
+    assert len(tool_names) == 16
     assert tool_names == EXPECTED_TOOLS
 
 
@@ -475,6 +476,27 @@ async def test_mcp_call_optimize_strategy_parameters_and_exchanges() -> None:
     mock_adapter.fetch_ticker.assert_called_once_with("ETHUSDT")
     assert ticker_res["exchange_id"] == "binance"
     assert ticker_res["last"] == 3450.0
+
+
+async def test_mcp_call_get_telemetry_summary() -> None:
+    """get_telemetry_summary returns the structured telemetry snapshot."""
+    sample_snapshot = {
+        "metrics_enabled": True,
+        "service_name": "binance-trading-bot",
+        "otlp_configured": False,
+        "otlp_active": False,
+        "metrics": {},
+        "recent_spans": [],
+        "span_count": 0,
+    }
+    with patch(
+        "src.mcp.server.telemetry.get_telemetry_snapshot",
+        return_value=sample_snapshot,
+    ) as mock_snap:
+        res = _parse_tool_result(await mcp.call_tool("get_telemetry_summary", {}))
+    mock_snap.assert_called_once_with()
+    assert res["service_name"] == "binance-trading-bot"
+    assert res["metrics_enabled"] is True
 
 
 def test_mcp_server_cli_transports() -> None:

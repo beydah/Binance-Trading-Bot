@@ -1,4 +1,4 @@
-"""Static contract tests for canonical 5-file docs/, REST/MCP parity, and Docker/Dokploy deployment."""
+"""Static contract tests for canonical 5-file docs/, REST/MCP parity, showcase GIF, and Docker/Dokploy deployment."""
 
 from __future__ import annotations
 
@@ -6,9 +6,15 @@ import re
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from src.api.app import create_app
 from src.mcp.server import mcp
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # pragma: no cover - Python < 3.11 fallback
+    import tomli as tomllib  # type: ignore[no-redef]
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DOCS_DIR = REPO_ROOT / "docs"
@@ -17,6 +23,7 @@ SHOWCASE_DIR = REPO_ROOT / "assets" / "showcase"
 DOCKERFILE_PATH = REPO_ROOT / "Dockerfile"
 COMPOSE_PATH = REPO_ROOT / "docker-compose.yml"
 DOCKERIGNORE_PATH = REPO_ROOT / ".dockerignore"
+PYPROJECT_PATH = REPO_ROOT / "pyproject.toml"
 
 CANONICAL_DOCS_FILES: set[str] = {
     "README.md",
@@ -28,6 +35,7 @@ CANONICAL_DOCS_FILES: set[str] = {
 
 EXPECTED_REST_ENDPOINTS: set[tuple[str, str]] = {
     ("GET", "/api/v1/status"),
+    ("GET", "/api/v1/telemetry"),
     ("POST", "/api/v1/bot/start"),
     ("POST", "/api/v1/bot/stop"),
     ("GET", "/api/v1/market/{symbol}/analysis"),
@@ -69,6 +77,7 @@ EXPECTED_MCP_TOOLS: set[str] = {
     "reset_circuit_breaker",
     "manage_websocket_streams",
     "list_supported_exchanges",
+    "get_telemetry_summary",
 }
 
 FENCED_CODE_RE = re.compile(r"```.*?```", re.DOTALL)
@@ -105,7 +114,7 @@ def _is_showcase_asset(resolved_path: Path) -> bool:
 
 
 def test_root_and_docs_canonical_structure() -> None:
-    """Repository root must have uppercase LICENSE, zero .md files, no documents/, and exact 5 docs/*.md files."""
+    """Repository root must have uppercase LICENSE, zero .md files, no documents/, exact 5 docs/*.md, and valid pyproject readme."""
     root_entries = {p.name: p for p in REPO_ROOT.iterdir()}
     assert "LICENSE" in root_entries and root_entries["LICENSE"].is_file(), "Root LICENSE file missing"
 
@@ -118,6 +127,9 @@ def test_root_and_docs_canonical_structure() -> None:
     assert DOCS_DIR.is_dir(), "docs/ directory is missing"
     docs_files = {p.name for p in DOCS_DIR.iterdir() if p.is_file()}
     assert docs_files == CANONICAL_DOCS_FILES
+
+    pyproject_data = tomllib.loads(PYPROJECT_PATH.read_text(encoding="utf-8"))
+    assert pyproject_data["project"]["readme"] == "docs/README.md"
 
 
 @pytest.mark.parametrize("doc_name", sorted(CANONICAL_DOCS_FILES))
@@ -154,7 +166,7 @@ def test_docs_markdown_links_resolve(doc_name: str) -> None:
 
 
 def test_docs_readme_contains_required_showcase_sections() -> None:
-    """docs/README.md must expose the Wave 2 hero, showcase GIF/tour, Next.js tour, and technical sections."""
+    """docs/README.md must expose the hero, 4-scene showcase GIF, shadcn/ui Zinc tour, and technical sections."""
     assert README_PATH.is_file()
     text = README_PATH.read_text(encoding="utf-8")
 
@@ -165,7 +177,7 @@ def test_docs_readme_contains_required_showcase_sections() -> None:
         "Architecture",
         "Walk-Forward Optimization",
         "Gemini",
-        "REST API & MCP Reference",
+        "REST API, Telemetry & MCP Reference",
         "Project Structure",
         "Roadmap",
         "Financial Risk Disclaimer",
@@ -182,11 +194,14 @@ def test_docs_readme_contains_required_showcase_sections() -> None:
         "https://github.com/beydah/Binance-Trading-Bot/actions/workflows/ci.yml/badge.svg",
         "https://img.shields.io/badge/GHCR-ghcr.io%2Fbeydah%2Fbinance--trading--bot-2496ED",
         "](/LICENSE)",
-        '<img src="/assets/showcase/dashboard-showcase.gif" alt="Binance Trading Bot Interactive Next.js Dashboard Showcase" width="100%">',
-        "/assets/showcase/01-overview-telemetry.png",
-        "/assets/showcase/02-walk-forward-optimizer.png",
-        "/assets/showcase/03-pnl-ledger-oco.png",
-        "/assets/showcase/04-risk-ccxt-exchanges.png",
+        '<img src="../assets/showcase/dashboard-showcase.gif" alt="Binance Trading Bot Interactive Next.js Dashboard Showcase" width="100%">',
+        "../assets/showcase/01-overview-telemetry.png",
+        "../assets/showcase/02-walk-forward-optimizer.png",
+        "../assets/showcase/03-pnl-ledger-oco.png",
+        "../assets/showcase/04-risk-ccxt-exchanges.png",
+        "shadcn/ui",
+        "<NumberFlow>",
+        "/metrics",
         "npm run dev",
         "```mermaid",
     ]
@@ -197,11 +212,29 @@ def test_docs_readme_contains_required_showcase_sections() -> None:
         assert SHOWCASE_DIR.is_dir()
 
 
+def test_showcase_assets_and_gif_frame_count() -> None:
+    """Showcase PNGs and animated dashboard-showcase.gif (> 50 frames) must exist under assets/showcase/."""
+    for name in (
+        "01-overview-telemetry.png",
+        "02-walk-forward-optimizer.png",
+        "03-pnl-ledger-oco.png",
+        "04-risk-ccxt-exchanges.png",
+    ):
+        assert (SHOWCASE_DIR / name).is_file(), f"Missing showcase screenshot: {name}"
+
+    gif_path = SHOWCASE_DIR / "dashboard-showcase.gif"
+    assert gif_path.is_file(), "Missing showcase GIF: assets/showcase/dashboard-showcase.gif"
+    with Image.open(gif_path) as gif_img:
+        assert getattr(gif_img, "n_frames", 1) > 50, (
+            f"Expected dashboard-showcase.gif to have > 50 frames, got {getattr(gif_img, 'n_frames', 1)}"
+        )
+
+
 async def test_docs_readme_rest_and_mcp_parity() -> None:
-    """docs/README.md must match live FastAPI OpenAPI /api/v1 routes (24) and mcp.list_tools() (15)."""
+    """docs/README.md must match live FastAPI OpenAPI /api/v1 routes (25) and mcp.list_tools() (16)."""
     text = README_PATH.read_text(encoding="utf-8")
 
-    for probe in ("/health/live", "/health/ready", "/mcp"):
+    for probe in ("/health/live", "/health/ready", "/metrics", "/mcp"):
         assert probe in text, f"Missing endpoint {probe} in docs/README.md"
 
     app = create_app()
@@ -221,22 +254,22 @@ async def test_docs_readme_rest_and_mcp_parity() -> None:
             text,
         )
     )
-    assert len(documented_api_routes) == 24
+    assert len(documented_api_routes) == 25
     assert documented_api_routes == live_api_routes
 
     mcp_section_match = re.search(
-        r"###\s+15\s+MCP\s+Tools\s+(.*?)(?:\n---|\n##\s)",
+        r"###\s+16\s+MCP\s+Tools\s+(.*?)(?:\n---|\n##\s)",
         text,
         re.DOTALL,
     )
-    assert mcp_section_match is not None, "Missing '### 15 MCP Tools' section in docs/README.md"
+    assert mcp_section_match is not None, "Missing '### 16 MCP Tools' section in docs/README.md"
     documented_mcp_tools = set(
         re.findall(r"^\|\s*`([a-z0-9_]+)`\s*\|", mcp_section_match.group(1), re.MULTILINE)
     )
 
     live_mcp_tools = {tool.name for tool in await mcp.list_tools()}
     assert live_mcp_tools == EXPECTED_MCP_TOOLS
-    assert len(documented_mcp_tools) == 15
+    assert len(documented_mcp_tools) == 16
     assert documented_mcp_tools == live_mcp_tools
 
 
@@ -254,6 +287,10 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "SQLite",
         "WAL",
         "PostgreSQL",
+        "src/services/telemetry.py",
+        "/metrics",
+        "BoundedInMemorySpanExporter",
+        "secrets.compare_digest",
     ):
         assert keyword in arch_doc, f"Missing {keyword} in docs/ARCHITECTURE.md"
 
@@ -266,15 +303,40 @@ def test_canonical_docs_cover_core_capabilities() -> None:
         "Dokploy",
         "npm run dev",
         "EXCHANGE_PROVIDER",
+        "/metrics",
+        "METRICS_ENABLED",
+        "OTEL_SERVICE_NAME",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "CORS_ALLOWED_ORIGINS",
+        "scrape_configs",
     ):
         assert keyword in deploy_doc, f"Missing {keyword} in docs/DEPLOYMENT.md"
 
     contrib_doc = (DOCS_DIR / "CONTRIBUTING.md").read_text(encoding="utf-8")
-    for keyword in ("pytest", "npm run build", "/LICENSE"):
+    for keyword in (
+        "pytest -v tests",
+        "test_telemetry.py",
+        "test_security_audit.py",
+        "scripts/capture_showcase.py",
+        "npm run build",
+        "/LICENSE",
+    ):
         assert keyword in contrib_doc, f"Missing {keyword} in docs/CONTRIBUTING.md"
 
     sec_doc = (DOCS_DIR / "SECURITY.md").read_text(encoding="utf-8")
-    for keyword in ("X-API-Key", "botuser", "User Agreement", "/LICENSE"):
+    for keyword in (
+        "X-API-Key",
+        "Bearer",
+        "botuser",
+        "User Agreement",
+        "/LICENSE",
+        "is_relative_to",
+        "64-combination",
+        "requests>=2.33.0",
+        "python-dotenv>=1.2.2",
+        "mcp>=2.3.0",
+        "pytest>=9.0.3",
+    ):
         assert keyword in sec_doc, f"Missing {keyword} in docs/SECURITY.md"
 
 

@@ -4,30 +4,35 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "binance-trading-bot"
-version = "0.2.0"
+version = "0.4.0"
 description = "Binance spot trading bot with pure Python technical indicators, backtesting, and multi-interface automation."
-readme = "readme.md"
+readme = "docs/README.md"
 requires-python = ">=3.10"
 dependencies = [
     "python-binance>=1.0.19",
+    "ccxt>=4.4.0",
     "pyTelegramBotAPI>=4.22.0",
     "pandas>=2.2.0",
     "numpy>=1.26.0",
-    "requests>=2.32.4",
+    "requests>=2.33.0",
     "httpx>=0.27.0",
-    "python-dotenv>=1.0.1",
+    "python-dotenv>=1.2.2",
     "pydantic>=2.7.0",
     "pydantic-settings>=2.3.0",
+    "sqlalchemy>=2.0.30",
     "schedule>=1.2.2",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.30.0",
-    "mcp>=1.6.0",
+    "mcp>=2.3.0",
     "google-genai>=2.30.1",
+    "prometheus-client>=0.21.0",
+    "opentelemetry-api>=1.46.0",
+    "opentelemetry-sdk>=1.46.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=8.0.0",
+    "pytest>=9.0.3",
     "pytest-asyncio>=0.24.0",
 ]
 

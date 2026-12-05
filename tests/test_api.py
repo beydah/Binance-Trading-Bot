@@ -257,8 +257,9 @@ def test_wallet_and_coinlist_endpoints(client, fake_settings):
             {"Coin": "USDT", "Balance": 500.0, "USDT Balance": 500.0},
         ]
     )
+    assert client.get("/api/v1/wallet").status_code == 401
     with patch("src.api.routes.market_data_service.update_wallet", return_value=wallet_df):
-        wallet_resp = client.get("/api/v1/wallet")
+        wallet_resp = client.get("/api/v1/wallet", headers=headers)
     assert wallet_resp.status_code == 200
     wallet_data = wallet_resp.json()
     assert wallet_data["count"] == 2
@@ -454,7 +455,9 @@ def test_risk_and_streams_endpoints(client, fake_settings):
     fake_settings.api_secret_key = "ctrl-secret"
     headers = {"X-API-Key": "ctrl-secret"}
 
+    assert client.get("/api/v1/risk/status").status_code == 401
     assert client.post("/api/v1/risk/reset").status_code == 401
+    assert client.get("/api/v1/streams/status").status_code == 401
     assert client.post("/api/v1/streams/start").status_code == 401
     assert client.post("/api/v1/streams/stop").status_code == 401
 
@@ -462,7 +465,7 @@ def test_risk_and_streams_endpoints(client, fake_settings):
         "src.api.routes.RISK_MANAGER.get_risk_status",
         return_value={"state": "ACTIVE", "circuit_breaker_tripped": False},
     ):
-        risk_get = client.get("/api/v1/risk/status")
+        risk_get = client.get("/api/v1/risk/status", headers=headers)
     assert risk_get.status_code == 200
     assert risk_get.json()["state"] == "ACTIVE"
 
@@ -483,7 +486,7 @@ def test_risk_and_streams_endpoints(client, fake_settings):
         "src.api.routes.websocket_service.get_stream_status",
         return_value={"running": False, "mode": "stopped"},
     ):
-        ws_get = client.get("/api/v1/streams/status")
+        ws_get = client.get("/api/v1/streams/status", headers=headers)
     assert ws_get.status_code == 200
     assert ws_get.json()["mode"] == "stopped"
 
